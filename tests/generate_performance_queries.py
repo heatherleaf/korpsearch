@@ -103,12 +103,17 @@ def pos_token() -> Iterable[str]:
     ))
 
 
-def word_token(level: int) -> Iterable[str]:
+def word_prefix_token() -> Iterable[str]:
     # [word="pre.*"]
     yield from get_fraction(1, (
         single_token("word", "=", pre + cstar)
         for pre in prefixes
     ))
+
+
+def word_token(level: int) -> Iterable[str]:
+    # [word="pre.*"]
+    yield from get_fraction(1, word_prefix_token())
     # [word=".*inf.*"]
     yield from get_fraction(1, (
         single_token("word", "=", cstar + inf + cstar)
@@ -177,6 +182,13 @@ def pos_query() -> Iterable[list[str]]:
             ## Add these when we can handle repetition:
             # [tok1, empty+"+", tok2],
             # [tok1, empty+"?", tok2],
+        )))
+    yield from get_fraction(1, (q
+        for tok1 in pos_token()
+        for tok2 in word_prefix_token()
+        for q in (
+            [tok1, tok2],
+            [tok1, empty, tok2],
         )))
     yield from get_fraction(1/3, (q
         for tok1 in pos_token()
@@ -249,9 +261,9 @@ def all_queries() -> list[str]:
         queries += simple_query(g)
     ## Add this when we can handle metadata:
     # queries += get_fraction(1/47, (q + ["::"] + m for q in queries for m in metadata()))
-    # import random
-    # random.seed(42)
-    # random.shuffle(queries)
+    import random
+    random.seed(42)
+    random.shuffle(queries)
     return [" ".join(q) for q in queries]
 
 
