@@ -15,6 +15,42 @@ from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch,
 
 
 ################################################################################
+## Memory-mapped binary file
+
+class MappedBinaryFile(Closing):
+    source: mmap
+
+    def __init__(self, path: Path):
+        with open(self.getpath(path), 'r+b') as file:
+            self.source = mmap(file.fileno(), 0)
+
+    def __len__(self) -> int:
+        return len(self.source)
+
+    def __getitem__(self, i: int | slice) -> bytes:
+        if isinstance(i, int):
+            i = slice(i, i+1)
+        return self.source[i]
+
+    def __setitem__(self, i: int | slice, value: bytes) -> None:
+        if isinstance(i, int):
+            i = slice(i, i+1)
+        self.source[i] = value
+
+    def close(self) -> None:
+        self.source.close()
+
+    @classmethod
+    def from_sequence(cls, path: Path, values: bytes) -> None:
+        with open(cls.getpath(path), 'wb') as file:
+            file.write(values)
+
+    @staticmethod
+    def getpath(path: Path) -> Path:
+        return add_suffix(path, '.ba')
+
+
+################################################################################
 ## On-disk arrays of integers
 
 class IntArray:
