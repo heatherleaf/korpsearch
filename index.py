@@ -48,12 +48,8 @@ class Index(Closing):
         return self.getconfig()['size']
 
     def getconfig(self) -> dict[str, int]:
-        try:
-            with open(self.getconfigpath(self.path)) as configfile:
-                return json.load(configfile)  # type: ignore
-        except FileNotFoundError:
-            assert self.smallsets
-            return self.smallsets.getconfig()
+        with open(self.getconfigpath(self.path)) as configfile:
+            return json.load(configfile)  # type: ignore
 
     def close(self) -> None:
         if self.smallsets:

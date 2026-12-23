@@ -37,8 +37,8 @@ def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     def yield_bigset_values() -> Iterable[bytes]:
         smallsets = IntArray.create(size, index_path, max_value=size)
         bigset_keys = IntArray.create(size, keyspath, max_value=max_value)
-        smallset_itemsize = smallsets.config['itemsize']
-        bigset_itemsize = 3 * bigset_keys.config['itemsize']
+        smallset_itemsize = smallsets.array.itemsize
+        bigset_itemsize = 3 * bigset_keys.array.itemsize
         smallsets_ctr = bigsets_ctr = 0
         for value, bitmap in bitmaps:
             bigset = bitmap.serialize()

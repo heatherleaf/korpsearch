@@ -6,12 +6,13 @@ import re
 import json
 from pathlib import Path
 from mmap import mmap
+from array import array
 from itertools import pairwise
-from typing import Any, NamedTuple
-from collections.abc import Iterator, Iterable
+from typing import overload, Any, NamedTuple, BinaryIO
+from collections.abc import Iterator, Iterable, Sequence
 from dataclasses import dataclass
 
-from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range
+from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range, TypeFormat
 
 
 ################################################################################
@@ -53,33 +54,33 @@ class MappedBinaryFile(Closing):
 ################################################################################
 ## On-disk arrays of integers
 
-class IntArray:
-    array_suffix = '.ia'
-    default_itemsize = 4
+DEFAULT_ITEMSIZE = 4
 
+class IntArray(Closing):
     array: memoryview
-    path: Path | None = None
-    config: dict[str, Any]
+    source: mmap | bytearray
+    path: Path
 
-    def __init__(self, source: Path|mmap|bytearray, itemsize: int = default_itemsize) -> None:
-        assert not isinstance(source, bytes), "bytes is not mutable - use bytearray instead"
-        if isinstance(source, Path):
-            with open(self.getconfigpath(source)) as configfile:
-                self.config = json.load(configfile)
-            assert self.config['byteorder'] == sys.byteorder, f"Cannot handle byteorder {self.config['byteorder']}"
-            itemsize = self.config['itemsize']
-            self.path = self.getpath(source)
-            with open(self.path, 'r+b') as file:
-                try:
-                    source = mmap(file.fileno(), 0)
-                except ValueError:  # "cannot mmap an empty file"
-                    source = bytearray(0)
-        self.array = memoryview(source).cast(get_typecode(itemsize))
+    def __init__(self, path: Path) -> None:
+        config = self.read_config(path)
+        assert config['byteorder'] == sys.byteorder, f"Cannot handle byteorder {config['byteorder']}"
+        itemsize = config['itemsize']
+        self.path = path
+        with open(self.getpath(path), 'r+b') as file:
+            try:
+                self.source = mmap(file.fileno(), 0)
+            except ValueError:  # cannot mmap an empty file
+                self.source = bytearray()
+        self.array = memoryview(self.source).cast(get_typecode(itemsize))
 
     def __len__(self) -> int:
         return len(self.array)
 
-    def __getitem__(self, i: int) -> int:
+    @overload
+    def __getitem__(self, i: int, /) -> int: ...
+    @overload
+    def __getitem__(self, i: slice, /) -> memoryview[int]: ...
+    def __getitem__(self, i: int | slice) -> int | memoryview[int]:
         return self.array[i]
 
     def slice(self, j: int, k: int) -> memoryview:
@@ -91,82 +92,61 @@ class IntArray:
     def __iter__(self) -> Iterator[int]:
         yield from self.array
 
-    def __enter__(self) -> memoryview:
-        return self.array
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-    def getconfig(self) -> dict[str, Any]:
-        return self.config
-
     def close(self) -> None:
-        obj = self.array.obj
         self.array.release()
-        if isinstance(obj, mmap):
-            obj.close()
+        if isinstance(self.source, mmap):
+            self.source.close()
 
     def truncate(self, newsize: int) -> None:
-        obj = self.array.obj
         itemsize = self.array.itemsize
-        self.array.release()
-        if isinstance(obj, bytearray):
-            assert self.path is None
-            del obj[newsize * itemsize:]
-            typecode = get_typecode(itemsize)
-            self.array = memoryview(obj).cast(typecode)
-        elif isinstance(obj, mmap):
-            assert self.path
-            obj.close()
-            with open(self.path, 'r+b') as file:
-                file.truncate(newsize * itemsize)
-                try:
-                    obj = mmap(file.fileno(), 0)
-                except ValueError:  # "cannot mmap an empty file"
-                    obj = bytearray(0)
-        else:
-            raise TypeError(f"Cannot handle memoryview object {obj}")
-        self.array = memoryview(obj).cast(get_typecode(itemsize))
-        if self.path:
-            config = self.getconfig()
-            config['size'] = newsize
-            with open(IntArray.getconfigpath(self.path), 'w') as configfile:
-                print(json.dumps(config), file=configfile)
+        self.close()
+        with open(self.getpath(self.path), 'r+b') as file:
+            file.truncate(newsize * itemsize)
+            try:
+                self.source = mmap(file.fileno(), 0)
+            except ValueError:  # cannot mmap an empty file
+                self.source = bytearray()
+        self.array = memoryview(self.source).cast(get_typecode(itemsize))
+        config = self.read_config(self.path)
+        config['size'] = newsize
+        self.write_config(self.path, **config)
 
     def sanity_check(self, sorted: bool = False) -> None:
+        config = self.read_config(self.path)
+        assert len(self) == config['size'], "Size mismatch"
         if sorted:
             prev = -1
             for val in self:
                 assert prev <= val, "Sorted IntArray is not sorted"
-        assert len(self) == self.getconfig()['size'], "Size mismatch"
 
     def get_sample_item(self, i: int) -> tuple[int, int]:
         return (i, self[i])
 
-    @staticmethod
-    def create(size: int, path: Path|None = None, max_value: int = 0, itemsize: int = 0, **config: Any) -> IntArray:
-        assert not (max_value and itemsize), "Only one of 'max_value' and 'itemsize' should be provided."
+    @classmethod
+    def from_sequence(cls, path: Path, values: Sequence[int], max_value: int = 0, itemsize: int = DEFAULT_ITEMSIZE) -> None:
         if max_value > 0:
             itemsize = get_integer_size(max_value)
-        if not itemsize:
-            itemsize = IntArray.default_itemsize
-        if path:
-            with open(IntArray.getconfigpath(path), 'w') as configfile:
-                print(json.dumps({
-                    'itemsize': itemsize,
-                    'byteorder': sys.byteorder,
-                    'size': size,
-                    **config,
-                }), file=configfile)
-            with open(IntArray.getpath(path), 'wb') as file:
-                file.truncate(size * itemsize)
-            return IntArray(path)
-        else:
-            data = bytearray(size * itemsize)
-            return IntArray(data, itemsize)
+        with open(cls.getpath(path), 'wb') as file:
+            array(get_typecode(itemsize), values).tofile(file)
+        cls.write_config(path, itemsize=itemsize, byteorder=sys.byteorder, size=len(values))
+
+    @classmethod
+    def create(cls, size: int, path: Path, max_value: int = 0, itemsize: int = DEFAULT_ITEMSIZE, **config: Any) -> IntArray:
+        if max_value > 0:
+            itemsize = get_integer_size(max_value)
+        cls.write_config(
+            path,
+            itemsize = itemsize,
+            byteorder = sys.byteorder,
+            size = size,
+            **config,
+        )
+        with open(IntArray.getpath(path), 'wb') as file:
+            file.truncate(size * itemsize)
+        return IntArray(path)
 
     @staticmethod
-    def build(path: Path|None, values: Iterable[int], size: int = 0, **config: Any) -> None:
+    def build(path: Path, values: Iterable[int], size: int = 0, **config: Any) -> None:
         if isinstance(values, (list, tuple)):
             if size:
                 assert size == len(values), "Wrong size"
@@ -184,14 +164,64 @@ class IntArray:
             array.truncate(realsize)
         array.close()
 
+    @classmethod
+    def read_config(cls, path: Path) -> dict[str, Any]:
+        with open(cls.getconfigpath(path), 'r') as configfile:
+            return json.load(configfile)  # type: ignore
 
-    @staticmethod
-    def getpath(path: Path) -> Path:
-        return add_suffix(path, IntArray.array_suffix)
+    @classmethod
+    def write_config(cls, path: Path, **config: Any) -> None:
+        with open(cls.getconfigpath(path), 'w') as configfile:
+            print(json.dumps(config), file=configfile)
 
     @staticmethod
     def getconfigpath(path: Path) -> Path:
-        return add_suffix(IntArray.getpath(path), '.cfg')
+        return add_suffix(path, '.ia.cfg')
+
+    @staticmethod
+    def getpath(path: Path) -> Path:
+        return add_suffix(path, '.ia')
+
+
+class IntArrayBuilder(Closing):
+    path: Path
+    file: BinaryIO
+    buffer: list[int]
+    size: int
+    itemsize: int
+    typecode: TypeFormat
+
+    def __init__(self, path: Path, max_value: int = 0, itemsize: int = DEFAULT_ITEMSIZE):
+        if max_value > 0:
+            itemsize = get_integer_size(max_value)
+        self.path = path
+        self.file = open(IntArray.getpath(path), 'wb')
+        self.buffer = []
+        self.size = 0
+        self.itemsize = itemsize
+        self.typecode = get_typecode(itemsize)
+
+    def append(self, val: int) -> None:
+        self.buffer.append(val)
+        self.size += 1
+        self.check_buffer()
+
+    def extend(self, vals: Iterable[int]) -> None:
+        self.size -= len(self.buffer)
+        self.buffer.extend(vals)
+        self.size += len(self.buffer)
+        self.check_buffer()
+
+    def check_buffer(self) -> None:
+        if len(self.buffer) >= 1024:
+            array(self.typecode, self.buffer).tofile(self.file)
+            self.buffer.clear()
+
+    def close(self) -> None:
+        if self.buffer:
+            array(self.typecode, self.buffer).tofile(self.file)
+        IntArray.write_config(self.path, itemsize=self.itemsize, byteorder=sys.byteorder, size=self.size)
+        self.file.close()
 
 
 ################################################################################
@@ -215,22 +245,19 @@ class BytesArray(Closing):
         return len(self._starts) - 1
 
     def __getitem__(self, i: int) -> bytes:
-        arr = self._starts.array
-        start, end = arr[i], arr[i+1]
-        return self._rawdata[start:end-1]
+        starts = self._starts.array
+        start, end = starts[i], starts[i+1]
+        return self._rawdata[start:end]
 
     def slice(self, j: int, k: int) -> list[bytes]:
-        arr = self._starts.array
+        starts = self._starts.array
         raw = self._rawdata
-        return [raw[start:end-1] for i in range(j, k) for start, end in [(arr[i], arr[i+1])]]
+        return [raw[start:end] for start, end in pairwise(starts[j:k+1])]
+        # return [raw[start:end] for i in range(j, k) for start, end in [(starts[i], starts[i+1])]]
 
     def __iter__(self) -> Iterator[bytes]:
-        raw = self._rawdata
-        start = -1
-        for end in self._starts:
-            if start >= 0:
-                yield raw[start:end-1]
-            start = end
+        for start, end in pairwise(self._starts):
+            yield self._rawdata[start:end]
 
     def __setitem__(self, i: int, value: bytes) -> None:
         raise TypeError("'BytesArray' does not support item assignment")
@@ -253,7 +280,7 @@ class BytesArray(Closing):
     def sanity_check(self, accept_newlines: bool = False) -> None:
         starts = self._starts.array
         rawdata = self._rawdata
-        assert starts[0] == 0 and starts[-1] == len(self._rawdata)
+        assert starts[0] == 0 and starts[-1] == len(rawdata)
         for start, end in pairwise(starts):
             assert start <= end, f"'BytesArray' position error: {start} > {end}"
             if not accept_newlines:
@@ -269,8 +296,8 @@ class BytesArray(Closing):
         starts: list[int] = [pos]
         with open(rawpath, 'wb') as rawfile:
             for val in values:
-                rawfile.write(val + b'\n')
-                pos += len(val) + 1
+                rawfile.write(val)
+                pos += len(val)
                 starts.append(pos)
         IntArray.build(startspath, starts, len(starts), max_value=starts[-1])
         return len(starts) - 1
@@ -316,10 +343,11 @@ class SymbolCollection(Closing):
         if not self._preload:
             self._preload = {}
             for i in range(len(self)):
-                self._preload[self._bytesarray[i]] = i
+                name = self._bytesarray[i] [:-1]
+                self._preload[name] = i
 
     def to_name(self, index: Symbol) -> bytes:
-        return self._bytesarray[index]
+        return self._bytesarray[index] [:-1]
 
     def to_symbol(self, name: bytes) -> Symbol:
         try:
@@ -327,7 +355,7 @@ class SymbolCollection(Closing):
                 return self._preload[name]
             else:
                 ba = self._bytesarray
-                return binsearch(0, len(self)-1, name, lambda i: ba[i])
+                return binsearch(0, len(self)-1, name + b'\n', lambda i: ba[i])
         except (KeyError, IndexError, ValueError):
             raise ValueError(f"Symbol doesn't exist: {name.decode(errors='ignore')}")
 
@@ -351,7 +379,7 @@ class SymbolCollection(Closing):
         old = None
         for name in self._bytesarray:
             if old is not None:
-                assert old < name, f"'SymbolCollection' order error: {old!r} >= {name!r}"
+                assert old < name, f"{self.__class__.__name__} order error: {old!r} >= {name!r}"
             old = name
 
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
@@ -359,8 +387,8 @@ class SymbolCollection(Closing):
 
     @staticmethod
     def build(path: Path, names: Iterable[bytes]) -> int:
-        names = sorted({b''} | set(names))
-        assert names[0] == b''
+        names = sorted({b'\n'} | {n + b'\n' for n in names})
+        assert names[0] == b'\n'
         return BytesArray.build(path, names)
 
 
