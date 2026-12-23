@@ -31,8 +31,8 @@ def main(args: argparse.Namespace) -> None:
     if not corpus_file.is_file():
         # If this is not the path to the corpus file,
         # try to infer which is the actual file.
-        candidates = list(file for suffix in FILE_SUFFIXES
-                          for file in corpus_file.parent.glob(corpus_file.name + suffix + "*"))
+        candidates = [file for suffix in FILE_SUFFIXES
+                      for file in corpus_file.parent.glob(corpus_file.name + suffix + "*")]
         if len(candidates) > 1:
             raise ValueError(f"Too many possible source files: {', '.join(f.name for f in candidates)}")
         if candidates:

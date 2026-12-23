@@ -1,3 +1,4 @@
+from __future__ import annotations
 
 import re
 import itertools
@@ -24,9 +25,9 @@ def get_query_literals(query_element: QueryElement) -> Sequence[KnownLiteral]:
 
 class Query:
     _token_re_string = r' ([|&]?) \s* ([\w_]+) \s* (!?) (?:=|contains) \s* "\s*([^"]+?)\s*" '
-    token_regex = re.compile(rf'               {_token_re_string}                 ', re.X)
-    query_regex = re.compile(rf'       \[ \s* ({_token_re_string} \s*)* \]        ', re.X)
-    fullq_regex = re.compile(rf'^ \s* (\[ \s* ({_token_re_string} \s*)* \] \s*)+ $', re.X)
+    token_regex = re.compile(rf'               {_token_re_string}                 ', re.VERBOSE)
+    query_regex = re.compile(rf'       \[ \s* ({_token_re_string} \s*)* \]        ', re.VERBOSE)
+    fullq_regex = re.compile(rf'^ \s* (\[ \s* ({_token_re_string} \s*)* \] \s*)+ $', re.VERBOSE)
 
     corpus: Corpus
     literals: list[QueryElement]
@@ -91,13 +92,13 @@ class Query:
     def contains_prefix(self) -> bool:
         return any(lit.is_prefix() for lit in self.literals)
 
-    def expand(self) -> Iterable['Query']:
+    def expand(self) -> Iterable[Query]:
         groups = [group.literals for group in self.literals if isinstance(group, DisjunctiveGroup)]
         singles = [lit for lit in self.literals if isinstance(lit, KnownLiteral)]
         for group in itertools.product(*groups):
             yield Query(self.corpus, singles + list(group))
 
-    def subqueries(self) -> Iterable['Query']:
+    def subqueries(self) -> Iterable[Query]:
         # Subqueries are generated in decreasing order of complexity
         for n in reversed(range(len(self))):
             for literals in itertools.combinations(self.literals, n+1):
@@ -106,7 +107,7 @@ class Query:
                 except ValueError:
                     pass
 
-    def subsumed_by(self, others: list['Query']) -> bool:
+    def subsumed_by(self, others: list[Query]) -> bool:
         other_literals = {lit for other_query in others for lit in other_query.literals}
         return set(self.literals).issubset(other_literals)
 
@@ -126,7 +127,7 @@ class Query:
         )
 
     @staticmethod
-    def _classify_value(value: str) -> Literal['normal'] | Literal['prefix'] | Literal['suffix'] | Literal['regex']:
+    def _classify_value(value: str) -> Literal['normal', 'prefix', 'suffix', 'regex']:
         if value.isalnum():
             return 'normal'
         elif value.endswith('.*') and value[:-2].isalnum():
@@ -137,7 +138,7 @@ class Query:
             return 'regex'
 
     @staticmethod
-    def parse(corpus: Corpus, querystr: str, no_sentence_breaks: bool = False) -> 'Query':
+    def parse(corpus: Corpus, querystr: str, no_sentence_breaks: bool = False) -> Query:
         if not Query.fullq_regex.match(querystr):
             raise ValueError(f"Error in query: {querystr!r}")
         tokens = [tok.group() for tok in Query.query_regex.finditer(querystr)]

@@ -1,5 +1,5 @@
+from __future__ import annotations
 
-from typing import Any
 from collections.abc import Callable, Sequence
 from pathlib import Path
 import json
@@ -10,7 +10,7 @@ from pyroaring import BitMap
 from disk import IntArray, IntBytesMap, Symbol, SymbolRange, SymbolList
 from corpus import Corpus
 from literals import Template, Instance
-from util import add_suffix, progress_bar, binsearch_range
+from util import Closing, add_suffix, progress_bar, binsearch_range
 
 
 ################################################################################
@@ -18,7 +18,7 @@ from util import add_suffix, progress_bar, binsearch_range
 ## Implemented as a sorted array of symbols (interned strings)
 ## This is a kind of modified suffix array - a "pruned" SA if you like
 
-class Index:
+class Index(Closing):
     dir_suffix: str = '.indexes'
     corpus: Corpus
     template: Template
@@ -46,12 +46,6 @@ class Index:
 
     def __len__(self) -> int:
         return self.getconfig()['size']
-
-    def __enter__(self) -> 'Index':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
 
     def getconfig(self) -> dict[str, int]:
         try:
@@ -137,7 +131,7 @@ class Index:
         return basepath / str(template) / str(template)
 
     @staticmethod
-    def get(corpus: Corpus, template: Template) -> 'Index':
+    def get(corpus: Corpus, template: Template) -> Index:
         if len(template) == 1:
             return UnaryIndex(corpus, template)
         elif len(template) == 2:

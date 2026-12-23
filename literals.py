@@ -1,6 +1,7 @@
+from __future__ import annotations
 
 from typing import NewType
-from collections.abc import Iterable, Collection, Sequence
+from collections.abc import Iterator, Collection, Sequence
 from dataclasses import dataclass, field
 
 from disk import Symbols, Symbol, SymbolRange
@@ -56,7 +57,7 @@ class KnownLiteral:
         return self.check_position(self.corpus, pos)
 
     @staticmethod
-    def parse(corpus: Corpus, litstr: str) -> 'KnownLiteral':
+    def parse(corpus: Corpus, litstr: str) -> KnownLiteral:
         try:
             featstr, rest = litstr.split(':')
             feature = Feature(featstr.lower().encode())
@@ -92,7 +93,7 @@ class DisjunctiveGroup:
         return any(lit.is_prefix() for lit in self.literals)
 
     @staticmethod
-    def create(literals: tuple[KnownLiteral, ...]) -> 'DisjunctiveGroup':
+    def create(literals: tuple[KnownLiteral, ...]) -> DisjunctiveGroup:
         negative = any(lit.negative for lit in literals)
         offset = min(lit.offset for lit in literals)
         return DisjunctiveGroup(negative, offset, literals)
@@ -110,7 +111,7 @@ class TemplateLiteral:
         return f"{self.feature.decode()}:{self.offset}"
 
     @staticmethod
-    def parse(litstr: str) -> 'TemplateLiteral':
+    def parse(litstr: str) -> TemplateLiteral:
         try:
             featstr, offset = litstr.split(':')
             feature = Feature(featstr.lower().encode())
@@ -166,19 +167,19 @@ class Template:
                 tokens.append(token)
         return ''.join('[' + tok + ']' for tok in tokens)
 
-    def __iter__(self) -> Iterable[TemplateLiteral]:
+    def __iter__(self) -> Iterator[TemplateLiteral]:
         return iter(self.template)
 
     def __len__(self) -> int:
         return self.size
 
-    def instantiate(self, corpus: Corpus, pos: int) -> 'Instance | None':
+    def instantiate(self, corpus: Corpus, pos: int) -> Instance | None:
         if not all(lit.test(pos) for lit in self.literals):
             return None
         return Instance(tuple(corpus.tokens[tmpl.feature][pos + tmpl.offset] for tmpl in self.template))
 
     @staticmethod
-    def parse(corpus: Corpus, template_str: str) -> 'Template':
+    def parse(corpus: Corpus, template_str: str) -> Template:
         try:
             literals: list[KnownLiteral] = []
             template: list[TemplateLiteral] = []

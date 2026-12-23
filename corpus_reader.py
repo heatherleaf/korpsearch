@@ -1,11 +1,11 @@
 import re
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Iterable, Callable
 from pathlib import Path
-from typing import Any
+from typing import ClassVar
 from argparse import Namespace
 
-from util import CompressedFileReader, uncompressed_suffix
+from util import Closing, CompressedFileReader, uncompressed_suffix
 from util import Feature, FValue, EMPTY, SENTENCE, START, check_feature, reverse_feature
 from util import progress_bar
 
@@ -14,7 +14,7 @@ Token = list[FValue]
 Sentence = list[Token]
 
 
-class CorpusReader(ABC):
+class CorpusReader(Closing):
     @abstractmethod
     def header(self) -> Header:
         pass
@@ -22,16 +22,6 @@ class CorpusReader(ABC):
     @abstractmethod
     def sentences(self) -> Iterable[Sentence]:
         pass
-
-    @abstractmethod
-    def close(self) -> None:
-        pass
-
-    def __enter__(self) -> 'CorpusReader':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
 
 
 def corpus_reader(path: Path, description: str, args: Namespace = Namespace()) -> CorpusReader:
@@ -124,7 +114,7 @@ class CSVReader(CorpusReader):
 
 
 class CoNLLReader(CorpusReader):
-    DEFAULT_COLUMN_HEADERS = [
+    DEFAULT_COLUMN_HEADERS: ClassVar = [
         'ID', 'FORM', 'LEMMA', 'UPOS', 'XPOS', 'FEATS', 'HEAD', 'DEPREL', 'DEPS', 'MISC'
     ]
 

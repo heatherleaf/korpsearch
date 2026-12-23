@@ -2,19 +2,19 @@
 import json
 from pathlib import Path
 import logging
-from typing import Any
 from argparse import Namespace
+from itertools import pairwise
 from contextlib import ExitStack
 from collections.abc import Iterable, Sequence
 
 from corpus_reader import corpus_reader
 from disk import IntArray, SymbolArray, Symbols, Symbol, SymbolList, SymbolCollection
-from util import progress_bar, add_suffix, binsearch_last, Feature, FValue, SENTENCE
+from util import Closing, progress_bar, add_suffix, binsearch_last, Feature, FValue, SENTENCE
 
 ################################################################################
 ## Corpus
 
-class Corpus:
+class Corpus(Closing):
     dir_suffix = '.corpus'
     features_file = 'features.cfg'
     feature_prefix = 'feature:'
@@ -85,7 +85,7 @@ class Corpus:
 
     def sentences(self) -> Iterable[range]:
         sents = self.sentence_pointers.array
-        for start, end in zip(sents[1:], sents[2:]):
+        for start, end in pairwise(sents[1:]):
             yield range(start, end)
         yield range(sents[len(sents)-1], len(self))
 
@@ -119,21 +119,14 @@ class Corpus:
             ))
             if p == pos+offset:
                 tokens.append(']')
-            if context >= 0:
-                if p == pos+offset+context and p < positions.stop:
-                    tokens.append('...')
-                    break
+            if context >= 0 and p == pos+offset+context and p < positions.stop:
+                tokens.append('...')
+                break
         return ' '.join(tokens)
 
     def get_sentence_from_position(self, pos: int) -> int:
         ptrs = self.sentence_pointers.array
         return binsearch_last(0, len(ptrs)-1, pos, lambda k: ptrs[k], error=False)
-
-    def __enter__(self) -> 'Corpus':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
 
     def close(self) -> None:
         for sa in self.tokens.values():
@@ -168,7 +161,7 @@ class Corpus:
 
     @staticmethod
     def build(basedir: Path, corpusfile: Path, args: Namespace = Namespace()) -> None:
-        logging.debug(f"Building corpus index from file: {str(corpusfile)}")
+        logging.debug(f"Building corpus index from file: {corpusfile!s}")
 
         with corpus_reader(corpusfile, "Collecting strings", args) as corpus:
             with open(basedir / Corpus.features_file, 'w') as OUT:

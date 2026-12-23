@@ -172,9 +172,8 @@ def yield_bitmaps(
         sort_index(tmppath, size, rowsize)
     else:
         logging.debug(f"Sorting {size:,d} rows")
-        with open(tmppath, 'r+b') as file:
-            with mmap(file.fileno(), 0) as bytes_mmap:
-                sort.quicksort(bytes_mmap, rowsize, cutoff = args.cutoff or 1_000_000)
+        with open(tmppath, 'r+b') as file, mmap(file.fileno(), 0) as bytes_mmap:
+            sort.quicksort(bytes_mmap, rowsize, cutoff = args.cutoff or 1_000_000)
 
     # Since the file is now sorted, the maximum value is the very last row.
     with open(tmppath, 'r+b') as file:

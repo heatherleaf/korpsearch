@@ -2,15 +2,14 @@
 import os
 import sys
 import re
-import math
 import logging
 import gzip
 import bz2
 import lzma
 from pathlib import Path
-from typing import Any, Protocol, TypeVar, Literal, IO, BinaryIO, NewType, NoReturn, overload
+from typing import Any, Self, ClassVar, Protocol, TypeVar, Literal, IO, BinaryIO, NewType, NoReturn, overload
 from collections.abc import Iterable, Iterator, Callable
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 
 
 ###############################################################################
@@ -54,6 +53,20 @@ class ComparableProtocol(Protocol):
     def __lt__(self: 'CT', other: 'CT', /) -> bool: ...
 
 CT = TypeVar('CT', bound=ComparableProtocol)
+
+
+###############################################################################
+## Generic classes
+
+class Closing(ABC):
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        pass
 
 
 ###############################################################################
@@ -104,24 +117,23 @@ def file_size(file: Path|str|IO[Any]) -> int:
 ###############################################################################
 ## N:o bytes needed to store integer values
 
+TypeFormat = Literal['B', 'H', 'I', 'Q']
+
+TYPE_CODES: dict[int, TypeFormat] = {1: 'B', 2: 'H', 4: 'I', 8: 'Q'}
+
+
 def get_integer_size(max_value: int) -> int:
     """The minimal n:o bytes needed to store values `0...max_value`"""
-    itemsize = math.ceil(math.log(max_value + 1, 2) / 8)
-    assert 1 <= itemsize <= 8
-    if itemsize == 3:
-        return 4
-    elif itemsize > 4:
-        return 8
-    else:
-        return itemsize
+    itemsize = (max_value.bit_length() + 7) // 8
+    for i in sorted(TYPE_CODES.keys()):
+        if itemsize <= i:
+            return i
+    raise ValueError(f'Value {max_value} exceeds 64 bit limit.')
 
-
-TypeFormat = Literal['B', 'H', 'I', 'Q']
 
 def get_typecode(itemsize: int) -> TypeFormat:
     """Returns the memoryview typecode for the given bytesize of unsigned integers"""
-    typecodes: dict[int, TypeFormat] = {1: 'B', 2: 'H', 4: 'I', 8: 'Q'}
-    return typecodes[itemsize]
+    return TYPE_CODES[itemsize]
 
 
 ###############################################################################
@@ -197,7 +209,7 @@ class CompressedFileReader:
     >>>         pbar.update(basefile.file_position() - pbar.n)
     >>>         ...do something with line...
     """
-    compressors = {
+    compressors: ClassVar = {
         '.gz': gzip,
         '.bz2': bz2,
         '.xz': lzma,
@@ -228,25 +240,19 @@ class CompressedFileReader:
     def __enter__(self) -> BinaryIO:
         return self.reader
 
-    def __exit__(self, *_: Any) -> None:
+    def __exit__(self, *_: object) -> None:
         self.close()
 
 
 ###############################################################################
 ## Progress bar
 
-class ProgressBar(Iterable[T]):
+class ProgressBar(Iterable[T], Closing):
     """A simple progress bar wrapper class, doing nothing at all."""
     n: int = 0
 
     def __init__(self, iterable: Iterable[T]|None = None, **_: Any) -> None:
         self._iter = iter(()) if iterable is None else iter(iterable)
-
-    def __enter__(self) -> 'ProgressBar[T]':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        pass
 
     def __iter__(self) -> Iterator[T]:
         return self._iter
@@ -267,7 +273,7 @@ def progress_bar(iterable: Iterable[T], desc: str = "", **kwargs: Any) -> Progre
 @overload
 def progress_bar(iterable: None = None, desc: str = "", **kwargs: Any) -> ProgressBar[NoReturn]: ...
 
-def progress_bar(iterable: Iterable[T]|None = None, desc: str = "", **kwargs: Any) -> ProgressBar[T|NoReturn]:
+def progress_bar(iterable: Iterable[T]|None = None, desc: str = "", **kwargs: Any) -> ProgressBar[T]:
     loglevel = logging.root.getEffectiveLevel()
     if loglevel > logging.INFO:
         return ProgressBar(iterable)

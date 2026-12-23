@@ -1,15 +1,17 @@
 """General-purpose on-disk data structures."""
+from __future__ import annotations
 
 import sys
 import re
 import json
 from pathlib import Path
 from mmap import mmap
+from itertools import pairwise
 from typing import Any, NamedTuple
 from collections.abc import Iterator, Iterable
 from dataclasses import dataclass
 
-from util import add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range
+from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range
 
 
 ################################################################################
@@ -56,7 +58,7 @@ class IntArray:
     def __enter__(self) -> memoryview:
         return self.array
 
-    def __exit__(self, *_: Any) -> None:
+    def __exit__(self, *_: object) -> None:
         self.close()
 
     def getconfig(self) -> dict[str, Any]:
@@ -87,7 +89,7 @@ class IntArray:
                 except ValueError:  # "cannot mmap an empty file"
                     obj = bytearray(0)
         else:
-            raise ValueError(f"Cannot handle memoryview object {obj}")
+            raise TypeError(f"Cannot handle memoryview object {obj}")
         self.array = memoryview(obj).cast(get_typecode(itemsize))
         if self.path:
             config = self.getconfig()
@@ -106,7 +108,7 @@ class IntArray:
         return (i, self[i])
 
     @staticmethod
-    def create(size: int, path: Path|None = None, max_value: int = 0, itemsize: int = 0, **config: Any) -> 'IntArray':
+    def create(size: int, path: Path|None = None, max_value: int = 0, itemsize: int = 0, **config: Any) -> IntArray:
         assert not (max_value and itemsize), "Only one of 'max_value' and 'itemsize' should be provided."
         if max_value > 0:
             itemsize = get_integer_size(max_value)
@@ -160,7 +162,7 @@ class IntArray:
 ## On-disk arrays of bytestrings
 ## Note: if you want to use .finditer(), the strings *must not* contain newlines \n
 
-class BytesArray:
+class BytesArray(Closing):
     _starts: IntArray
     _rawdata: mmap | bytes
 
@@ -197,12 +199,6 @@ class BytesArray:
     def __setitem__(self, i: int, value: bytes) -> None:
         raise TypeError("'BytesArray' does not support item assignment")
 
-    def __enter__(self) -> 'BytesArray':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
-
     def close(self) -> None:
         self._starts.close()
         if isinstance(self._rawdata, mmap):
@@ -222,7 +218,7 @@ class BytesArray:
         starts = self._starts.array
         rawdata = self._rawdata
         assert starts[0] == 0 and starts[-1] == len(self._rawdata)
-        for start, end in zip(starts, starts[1:]):
+        for start, end in pairwise(starts):
             assert start <= end, f"'BytesArray' position error: {start} > {end}"
             if not accept_newlines:
                 assert b'\n' not in rawdata[start:end-1], f"'BytesArray' value contains newline '\\n'"
@@ -267,7 +263,7 @@ class SymbolList:
 Symbols = Symbol | SymbolRange | SymbolList
 
 
-class SymbolCollection:
+class SymbolCollection(Closing):
     _bytesarray: BytesArray
     _preload: dict[bytes, Symbol]
 
@@ -311,12 +307,6 @@ class SymbolCollection:
     def find_regex(self, regex: bytes, flags: int = 0) -> Symbols:
         return SymbolList(self._bytesarray.finditer(regex, flags))
 
-    def __enter__(self) -> 'SymbolCollection':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
-
     def close(self) -> None:
         self._bytesarray.close()
 
@@ -341,7 +331,7 @@ class SymbolCollection:
 ################################################################################
 ## On-disk arrays of symbols (interned bytestrings)
 
-class SymbolArray:
+class SymbolArray(Closing):
     symbols: SymbolCollection
     array: IntArray
 
@@ -350,7 +340,7 @@ class SymbolArray:
         self.array = IntArray(arrpath)
         self.symbols = SymbolCollection(symspath, preload)
 
-    def raw(self) -> 'memoryview[Symbol]':
+    def raw(self) -> memoryview[Symbol]:
         return self.array.array
 
     def __len__(self) -> int:
@@ -365,12 +355,6 @@ class SymbolArray:
     def __iter__(self) -> Iterator[Symbol]:
         yield from self.array
 
-    def __enter__(self) -> 'SymbolArray':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
-
     def close(self) -> None:
         self.array.close()
         self.symbols.close()
@@ -382,7 +366,7 @@ class SymbolArray:
         return (i, f"{self[i]:8d} --> {self.symbols.to_name(self[i]).decode(errors='ignore')}")
 
     @staticmethod
-    def create(path: Path, names: Iterable[bytes], max_size: int) -> 'SymbolArray':
+    def create(path: Path, names: Iterable[bytes], max_size: int) -> SymbolArray:
         arrpath, symspath = SymbolArray.getpaths(path)
         nsymbols = SymbolCollection.build(symspath, names)
         IntArray.create(max_size, path, max_value=nsymbols)
@@ -396,7 +380,7 @@ class SymbolArray:
 ################################################################################
 ## On-disk maps/dicts from integers to bytestrings
 
-class IntBytesMap:
+class IntBytesMap(Closing):
     _keys: IntArray
     _values: BytesArray
 
@@ -421,12 +405,6 @@ class IntBytesMap:
 
     def __setitem__(self, key: int, value: bytes) -> None:
         raise TypeError("'IntBytesMap' does not support item assignment")
-
-    def __enter__(self) -> 'IntBytesMap':
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self.close()
 
     def close(self) -> None:
         self._keys.close()
@@ -455,7 +433,6 @@ class IntBytesMap:
 ################################################################################
 ## Show the contents of a collection from the command line
 
-from typing import Any
 from argparse import Namespace, ArgumentParser
 
 _CLASSES = "IntArray BytesArray SymbolCollection SymbolArray IntBytesMap".split()
