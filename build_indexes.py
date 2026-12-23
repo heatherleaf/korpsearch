@@ -1,6 +1,6 @@
 
 import shutil
-import argparse
+from argparse import Namespace, ArgumentParser
 from pathlib import Path
 from collections.abc import Iterable
 import logging
@@ -18,7 +18,7 @@ FILE_SUFFIXES = set(CompressedFileReader.compressors.keys()) | set(CORPUS_READER
 ################################################################################
 ## Building the corpus index and the query indexes
 
-def main(args: argparse.Namespace) -> None:
+def main(args: Namespace) -> None:
     corpus_path = Path(args.corpus)
     while corpus_path.suffix in FILE_SUFFIXES:
         corpus_path = corpus_path.with_suffix('')
@@ -84,7 +84,7 @@ def main(args: argparse.Namespace) -> None:
                              f"skipped {len(templates)-built} existing")
 
 
-def yield_templates(corpus: Corpus, args: argparse.Namespace) -> Iterable[Template]:
+def yield_templates(corpus: Corpus, args: Namespace) -> Iterable[Template]:
     svalue = corpus.get_symbol(SENTENCE, START)
     if args.templates:
         for tmplstr in args.templates:
@@ -127,7 +127,7 @@ def yield_templates(corpus: Corpus, args: argparse.Namespace) -> Iterable[Templa
 ################################################################################
 ## Command-line arguments
 
-parser = argparse.ArgumentParser(description='Build search index(es) for a given corpus')
+parser = ArgumentParser(description='Build search index(es) for a given corpus')
 
 parser.add_argument('--corpus', '-c', type=str, required=True,
     help='name of corpus (i.e., without any file suffixes)')
@@ -173,6 +173,6 @@ parser.add_argument('--keep-tmpfiles', action='store_true',
 
 
 if __name__ == '__main__':
-    args: argparse.Namespace = parser.parse_args()
+    args = parser.parse_args()
     setup_logger('{relativeCreated:8.2f} min {warningname}| {message}', timedivider=60*1000, loglevel=args.loglevel)
     main(args)

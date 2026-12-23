@@ -23,9 +23,11 @@ def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     index_path = Index.indexpath(corpus, template)
     index_path.parent.mkdir(exist_ok=True)
     arity = len(template)
-    logging.info(f"Building index {template}, using sorter {args.sorter}")
+    sorter = getattr(args, 'sorter', SORTER_CHOICES[0])
+    assert sorter in SORTER_CHOICES
+    logging.info(f"Building index {template}, using sorter {sorter}")
     collect = collect_from_template(corpus, template, args)
-    size, max_value, bitmaps = yield_bitmaps(corpus, index_path, collect, arity, args)
+    size, max_value, bitmaps = yield_bitmaps(corpus, index_path, collect, arity, sorter, args)
 
     # We use the 'bitmaps' iterator to build two search indexes:
     #  - an IntArray for storing small sets
@@ -58,8 +60,8 @@ def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     config: dict[str, int] = {}
     config['arity'] = arity
     config['size'] = size
-    if arity > 1 and args.min_frequency:
-        config['min_frequency'] = args.min_frequency
+    if arity > 1 and (min_freq := getattr(args, 'min_frequency', 0)):
+        config['min_frequency'] = min_freq
     with open(Index.getconfigpath(index_path), "w") as configfile:
         print(json.dumps(config), file=configfile)
     with Index(corpus, template) as index:
@@ -97,7 +99,7 @@ def collect_from_template(corpus: Corpus, template: Template, args: Namespace) -
     test_literals = [(corpus.tokens[lit.feature].raw(), lit.offset, lit.value) for lit in template.literals]
 
     size = len(corpus) - offset2
-    min_freq = args.min_frequency
+    min_freq = getattr(args, 'min_frequency', 0)
     if not min_freq:
         # The simple case: --min-frequency is not set, so don't filter our low-frequent features.
         return (
@@ -139,11 +141,12 @@ def collect_from_template(corpus: Corpus, template: Template, args: Namespace) -
 
 
 def yield_bitmaps(
-            corpus: Corpus, path: Path, collect: Iterable[tuple[int, int]], arity: int, args: Namespace,
+            corpus: Corpus, path: Path, collect: Iterable[tuple[int, int]],
+            arity: int, sorter: str, args: Namespace,
         ) -> tuple[int, int, Iterable[tuple[int, BitMap]]]:
 
     ## The 'bitmap' sorter works in-memory, so it is not good for very large corpora.
-    if args.sorter == 'bitmap':
+    if sorter == 'bitmap':
         bitmaps: dict[int, BitMap] = {}
         size = 0
         for pos, value in progress_bar(collect, "Collecting tokens", total=len(corpus)):
@@ -166,14 +169,14 @@ def yield_bitmaps(
         size = file.tell() // rowsize
 
     # Then we sort the temporary file, either using qsort from C (preferred) or a Python sort function.
-    if args.sorter == 'cython':
+    if sorter == 'cython':
         from faster_index_builder import sort_index  # type: ignore
         logging.debug(f"Sorting {size:,d} rows using C 'qsort'")
         sort_index(tmppath, size, rowsize)
     else:
         logging.debug(f"Sorting {size:,d} rows")
         with open(tmppath, 'r+b') as file, mmap(file.fileno(), 0) as bytes_mmap:
-            sort.quicksort(bytes_mmap, rowsize, cutoff = args.cutoff or 1_000_000)
+            sort.quicksort(bytes_mmap, rowsize, cutoff = getattr(args, 'cutoff', 1_000_000))
 
     # Since the file is now sorted, the maximum value is the very last row.
     with open(tmppath, 'r+b') as file:
@@ -196,7 +199,7 @@ def yield_bitmaps(
                 bitmap.add(int.from_bytes(pos, 'big'))
             if bitmap:
                 yield (int.from_bytes(prev_value, 'big'), bitmap)
-        if not args.keep_tmpfiles:
+        if not getattr(args, 'keep_tmpfiles', False):
             tmppath.unlink()
 
     return (size, max_value, yield_bitmaps_from_tmpfile())

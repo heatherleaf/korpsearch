@@ -24,7 +24,7 @@ class CorpusReader(Closing):
         pass
 
 
-def corpus_reader(path: Path, description: str, args: Namespace = Namespace()) -> CorpusReader:
+def corpus_reader(path: Path, description: str, args: Namespace) -> CorpusReader:
     suffix = uncompressed_suffix(path)
     try:
         reader = CORPUS_READERS[suffix]
@@ -36,16 +36,18 @@ def corpus_reader(path: Path, description: str, args: Namespace = Namespace()) -
 
 class AugmentedReader(CorpusReader):
     wrapped: CorpusReader
-    args: Namespace
+    reversed_features: bool
+    no_sentence_feature: bool
 
     def __init__(self, reader: CorpusReader, args: Namespace):
         self.wrapped = reader
-        self.args = args
+        self.reversed_features = getattr(args, 'reversed_features', False)
+        self.no_sentence_feature = getattr(args, 'no_sentence_feature', False)
 
         self._header = reader.header()
-        if self.args.reversed_features:
+        if self.reversed_features:
             self._header += [reverse_feature(feature) for feature in self._header]
-        if not self.args.no_sentence_feature:
+        if not self.no_sentence_feature:
             self._header += [SENTENCE]
 
     def header(self) -> Header:
@@ -54,11 +56,11 @@ class AugmentedReader(CorpusReader):
     def sentences(self) -> Iterable[Sentence]:
         for sentence in self.wrapped.sentences():
             for token in sentence:
-                if self.args.reversed_features:
+                if self.reversed_features:
                     token += [FValue(val.decode()[::-1].encode()) for val in token]
-                if not self.args.no_sentence_feature:
+                if not self.no_sentence_feature:
                     token.append(EMPTY)
-            if not self.args.no_sentence_feature:
+            if not self.no_sentence_feature:
                 sentence[0][-1] = START
             yield sentence
 

@@ -160,7 +160,7 @@ class Corpus(Closing):
 
 
     @staticmethod
-    def build(basedir: Path, corpusfile: Path, args: Namespace = Namespace()) -> None:
+    def build(basedir: Path, corpusfile: Path, args: Namespace) -> None:
         logging.debug(f"Building corpus index from file: {corpusfile!s}")
 
         with corpus_reader(corpusfile, "Collecting strings", args) as corpus:

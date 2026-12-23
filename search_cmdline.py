@@ -1,5 +1,5 @@
 
-import argparse
+from argparse import Namespace, ArgumentParser
 from pathlib import Path
 import logging
 import json
@@ -8,7 +8,7 @@ from util import setup_logger
 from search import main_search
 
 
-def main(args: argparse.Namespace) -> None:
+def main(args: Namespace) -> None:
     out = main_search(args)
     if args.print == 'json':
         print(json.dumps(out))
@@ -31,7 +31,7 @@ def main(args: argparse.Namespace) -> None:
 ################################################################################
 ## Command-line arguments
 
-parser = argparse.ArgumentParser(description='Test things')
+parser = ArgumentParser(description='Test things')
 parser.add_argument('--corpus', '-c', nargs='+', required=True,
     help='name(s) of compiled corpora to search in')
 parser.add_argument('--query', '-q', type=str, required=True,

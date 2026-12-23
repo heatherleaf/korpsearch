@@ -49,7 +49,7 @@ def is_cache_file(cache_file: Path|None) -> bool:
 
 def try_open_cache(cache_file: Path|None, args: Namespace) -> BitMap | None:
     try:
-        assert cache_file and not args.no_cache
+        assert cache_file and not getattr(args, 'no_cache', False)
         with open(cache_file, "rb") as file:
             result = BitMap.deserialize(file.read())
         cache_file.touch()
@@ -102,7 +102,7 @@ def run_inner_query(query: Query, results_file: Path|None, args: Namespace) -> B
     search_results: list[tuple[Query, BitMap]] = []
     subqueries: list[tuple[Query, Index]] = []
     for subq in query.subqueries():
-        if args.no_binary and len(subq) > 1:
+        if getattr(args, 'no_binary', False) and len(subq) > 1:
             continue
         try:
             assert subq.template
@@ -189,13 +189,14 @@ def run_query(query: Query, results_file: Path|None, args: Namespace) -> BitMap:
 
 
 def search_corpus(query: Query, args: Namespace) -> BitMap:
-    final_results_file = get_cache_file(query, filtered=args.filter)
+    filter = getattr(args, 'filter', False)
+    final_results_file = get_cache_file(query, filtered=filter)
     cached_results = try_open_cache(final_results_file, args)
     if cached_results is not None:
         logging.debug(f"Using cached results file: {final_results_file}")
         return cached_results
 
-    if not args.filter:
+    if not filter:
         return run_query(query, final_results_file, args)
 
     unfiltered_results_file = get_cache_file(query, filtered=False)
@@ -222,7 +223,9 @@ def show_result(bmap: BitMap) -> str:
 
 
 def main_search(args: Namespace) -> dict[str, Any]:
-    if not (args.end and args.end > 0):
+    no_sentence_breaks = getattr(args, 'no_sentence_breaks', False)
+
+    if getattr(args, 'end', None) is None:
         args.end = args.start + args.num - 1
     start, end = args.start, args.end
     start_time = time.time()
@@ -235,16 +238,16 @@ def main_search(args: Namespace) -> dict[str, Any]:
     matches: list[dict[str, Any]] = []
     for corpus_id in corpora:
         logging.info(f"Searching in corpus: {corpus_id}")
-        with Corpus(corpus_id, base_dir=args.base_dir) as corpus:
+        with Corpus(corpus_id, base_dir=getattr(args, 'base_dir', Path())) as corpus:
             try:
-                query = Query.parse(corpus, args.query, args.no_sentence_breaks)
+                query = Query.parse(corpus, args.query, no_sentence_breaks)
             except ValueError as err:
                 logging.info(f"Couldn't parse query {args.query}: {err}")
                 continue
             logging.info(f"Query: {query}")
 
-            if args.show:
-                features_to_show = [Feature(f) for f in args.show.encode().split(b',')]
+            if (show := getattr(args, 'show', None)):
+                features_to_show = [Feature(f) for f in show.encode().split(b',')]
                 for f in features_to_show:
                     if f not in corpus.features():
                         raise ValueError(f"Unknown feature: {f!r}")
@@ -255,7 +258,7 @@ def main_search(args: Namespace) -> dict[str, Any]:
                 features_to_show = [
                     feat for feat in corpus.features()
                     if feat in query_base_features
-                    if args.no_sentence_breaks or feat != SENTENCE  # don't show the sentence feature
+                    if no_sentence_breaks or feat != SENTENCE  # don't show the sentence feature
                     if not is_reversed_feature(feat)  # don't show reversed features
                 ]
 
