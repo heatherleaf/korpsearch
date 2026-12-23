@@ -19,7 +19,7 @@ PYVERSION = 3.12
 # F541: Warn about f-strings without placeholders
 # E402: Module level import not at top of file
 # E731: Do not assign a `lambda` expression, use a `def`
-RUFFCONFIG = 'lint.ignore = ["F541", "E402", "E731", "I001", "BLE001", "SIM115", "SIM905", "LOG015", "PYI025"]'
+RUFFCONFIG = 'lint.ignore = ["F541", "E402", "E731", "I001", "BLE001", "SIM115", "SIM905", "LOG015", "PYI025", "TRY004"]'
 MYPYCONFIG = --strict --no-warn-unused-ignores
 
 lint:
