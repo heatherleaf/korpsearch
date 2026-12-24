@@ -267,11 +267,18 @@ class SymbolRange(NamedTuple):
 
 class SymbolList(tuple[SymbolRange, ...]):
     def __new__(cls, *items: Symbol | SymbolRange | SymbolList) -> Self:
-        return super().__new__(cls, (
-            sym if isinstance(sym, SymbolRange) else SymbolRange(sym, sym)
-            for syms in items
-            for sym in (syms if isinstance(syms, SymbolList) else (syms,))
-        ))
+        symbols: list[SymbolRange] = []
+        last = -10
+        for syms in items:
+            for sym in (syms if isinstance(syms, SymbolList) else (syms,)):
+                if isinstance(sym, int):
+                    sym = SymbolRange(sym, sym)
+                if sym.start == last+1:
+                    symbols[-1] = SymbolRange(symbols[-1].start, sym.end)
+                else:
+                    symbols.append(sym)
+                last = sym.end
+        return super().__new__(cls, symbols)
 
     def contains(self, sym: Symbol) -> bool:
         return any(start <= sym <= end for (start, end) in self)
