@@ -9,6 +9,7 @@ import lzma
 from pathlib import Path
 from typing import Any, Self, ClassVar, Protocol, TypeVar, Literal, IO, BinaryIO, NewType, NoReturn, overload
 from collections.abc import Iterable, Iterator, Callable
+from contextlib import suppress
 from abc import ABC, abstractmethod
 
 
@@ -91,10 +92,8 @@ def uncompressed_suffix(path: Path) -> str:
 def clean_up(path: Path, suffixes: list[str]) -> None:
     """For every given suffix, the given path with the suffix appended is removed from the file system."""
     for suffix in suffixes:
-        try:
+        with suppress(FileNotFoundError):
             add_suffix(path, suffix).unlink()
-        except FileNotFoundError:
-            pass
 
 
 def file_size(file: Path|str|IO[Any]) -> int:

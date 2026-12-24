@@ -3,6 +3,7 @@ import argparse
 import logging
 import os
 from pathlib import Path
+from contextlib import suppress
 
 from util import file_size
 
@@ -26,11 +27,9 @@ def trim_cache(args: argparse.Namespace) -> None:
         if dir != cache_dir:
             if filenames == ["__info__"]:
                 (dir / filenames[0]).unlink()
-            try:
+            with suppress(OSError):
                 dir.rmdir()
                 logging.info(f"Removed empty cache directory: {dir}")
-            except OSError:
-                pass
 
 
 ################################################################################

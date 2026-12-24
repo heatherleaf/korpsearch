@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import itertools
 from typing import Literal
+from contextlib import suppress
 from collections.abc import Iterable, Sequence
 
 from disk import SymbolList
@@ -103,10 +104,8 @@ class Query:
         # Subqueries are generated in decreasing order of complexity
         for n in reversed(range(len(self))):
             for literals in itertools.combinations(self.literals, n+1):
-                try:
+                with suppress(ValueError):
                     yield Query(self.corpus, literals)
-                except ValueError:
-                    pass
 
     def subsumed_by(self, others: list[Query]) -> bool:
         other_literals = {lit for other_query in others for lit in other_query.literals}

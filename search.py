@@ -5,6 +5,7 @@ import logging
 import json
 import time
 from typing import Any
+from contextlib import suppress
 from argparse import Namespace
 
 from pyroaring import BitMap
@@ -274,7 +275,7 @@ def main_search(args: Namespace) -> dict[str, Any]:
 
             if start < len(results) and end >= 0:
                 query_offset = query.max_offset() + 1
-                try:
+                with suppress(IndexError):
                     for match_pos in results[max(0, start) : end+1]:
                         sentence = corpus.get_sentence_from_position(match_pos)
                         match_start = match_pos - corpus.sentence_pointers.array[sentence]
@@ -297,8 +298,6 @@ def main_search(args: Namespace) -> dict[str, Any]:
                             'sentence': sentence,
                             'tokens': tokens,
                         })
-                except IndexError:
-                    pass
 
             start -= len(results)
             end -= len(results)

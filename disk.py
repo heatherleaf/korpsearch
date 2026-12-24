@@ -459,12 +459,7 @@ def print_sample(args: Namespace) -> None:
         valfn = lambda v: "".join(str(BitMap.deserialize(v)).split())  # type: ignore
 
     def tostr(val: object) -> str:
-        s = str(val)
-        if isinstance(val, bytes):
-            try:
-                s = val.decode()
-            except UnicodeDecodeError:
-                pass
+        s = val.decode(errors='ignore') if isinstance(val, bytes) else str(val)
         if len(s) >= args.width:
             s = s[:args.width//2] + "..." + s[-args.width//2:]
         return s
