@@ -1,17 +1,15 @@
 """General-purpose on-disk data structures."""
 from __future__ import annotations
 
-import sys
 import re
-import json
 from pathlib import Path
 from mmap import mmap
 from array import array
 from itertools import pairwise
-from typing import Any, Literal, BinaryIO, NamedTuple, Self
+from typing import Literal, BinaryIO, NamedTuple, Self
 from collections.abc import Callable, Iterator, Iterable, Sequence
 
-from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range, TypeFormat
+from util import Closing, add_suffix, get_integer_size, get_typecode, TYPE_CODES, binsearch, binsearch_range, TypeFormat
 
 
 ################################################################################
@@ -50,17 +48,22 @@ class MappedBinaryFile(Closing):
 
 DEFAULT_ITEMSIZE = 4
 
+
 class IntArray(Closing):
     array: memoryview[int]
     source: mmap | bytes
-    path: Path
 
     def __init__(self, path: Path):
-        config = self.read_config(path)
-        assert config['byteorder'] == sys.byteorder, f"Cannot handle byteorder {config['byteorder']}"
-        itemsize = config['itemsize']
-        self.path = path
-        with open(self.getpath(path), 'r+b') as file:
+        array_paths = [
+            (itemsize, array_path) for itemsize in TYPE_CODES
+            if (array_path := self.getpath(path, itemsize)).exists()
+        ]
+        if not array_paths:
+            raise FileNotFoundError(f"No such IntArray: {path}")
+        elif len(array_paths) > 1:
+            raise FileExistsError(f"Duplicate IntArrays: {path}")
+        itemsize, array_path = array_paths[0]
+        with open(array_path, 'r+b') as file:
             try:
                 self.source = mmap(file.fileno(), 0)
             except ValueError:  # cannot mmap an empty file
@@ -85,8 +88,6 @@ class IntArray(Closing):
             self.source.close()
 
     def sanity_check(self, sorted: bool = False) -> None:
-        config = self.read_config(self.path)
-        assert len(self) == config['size'], "Size mismatch"
         if sorted:
             for i, j in pairwise(self.array):
                 assert i <= j, "Not sorted"
@@ -98,27 +99,13 @@ class IntArray(Closing):
     def from_sequence(cls, path: Path, values: Sequence[int], max_value: int = 0, itemsize: int = DEFAULT_ITEMSIZE) -> None:
         if max_value > 0:
             itemsize = get_integer_size(max_value)
-        with open(cls.getpath(path), 'wb') as file:
+        with open(cls.getpath(path, itemsize), 'wb') as file:
             array(get_typecode(itemsize), values).tofile(file)
-        cls.write_config(path, itemsize=itemsize, byteorder=sys.byteorder, size=len(values))
-
-    @classmethod
-    def read_config(cls, path: Path) -> dict[str, Any]:
-        with open(cls.getconfigpath(path), 'r') as configfile:
-            return json.load(configfile)  # type: ignore
-
-    @classmethod
-    def write_config(cls, path: Path, **config: Any) -> None:
-        with open(cls.getconfigpath(path), 'w') as configfile:
-            print(json.dumps(config), file=configfile)
 
     @staticmethod
-    def getconfigpath(path: Path) -> Path:
-        return add_suffix(path, '.ia.cfg')
+    def getpath(path: Path, itemsize: int) -> Path:
+        return add_suffix(path, f".ia{itemsize}")
 
-    @staticmethod
-    def getpath(path: Path) -> Path:
-        return add_suffix(path, '.ia')
 
 
 class IntArrayBuilder(Closing):
@@ -133,7 +120,7 @@ class IntArrayBuilder(Closing):
         if max_value > 0:
             itemsize = get_integer_size(max_value)
         self.path = path
-        self.file = open(IntArray.getpath(path), 'wb')
+        self.file = open(IntArray.getpath(path, itemsize), 'wb')
         self.buffer = []
         self.size = 0
         self.itemsize = itemsize
@@ -158,7 +145,6 @@ class IntArrayBuilder(Closing):
     def close(self) -> None:
         if self.buffer:
             array(self.typecode, self.buffer).tofile(self.file)
-        IntArray.write_config(self.path, itemsize=self.itemsize, byteorder=sys.byteorder, size=self.size)
         self.file.close()
 
 

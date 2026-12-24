@@ -136,8 +136,7 @@ class Corpus(Closing):
         for feat in self.features():
             logging.debug(f"Checking corpus index: {feat.decode()}")
             self.tokens[feat].sanity_check()
-        assert self.sentence_pointers.path
-        logging.debug(f"Checking sentence pointers: {self.sentence_pointers.path.name}")
+        logging.debug(f"Checking sentence pointers")
         sentence_index = self.tokens[SENTENCE]
         sentence_pointers = self.sentence_pointers.array
         assert sentence_pointers[0] == sentence_pointers[1] == 0, "Sentence 0 should not exist"
