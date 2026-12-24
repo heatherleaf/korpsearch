@@ -19,11 +19,14 @@ from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch,
 ## Memory-mapped binary file
 
 class MappedBinaryFile(Closing):
-    source: mmap
+    source: mmap | bytes
 
     def __init__(self, path: Path):
         with open(path, 'r+b') as file:
-            self.source = mmap(file.fileno(), 0)
+            try:
+                self.source = mmap(file.fileno(), 0)
+            except ValueError:  # cannot mmap an empty file
+                self.source = b""
 
     def __len__(self) -> int:
         return len(self.source)
@@ -34,7 +37,8 @@ class MappedBinaryFile(Closing):
         return self.source[i]
 
     def close(self) -> None:
-        self.source.close()
+        if isinstance(self.source, mmap):
+            self.source.close()
 
     @staticmethod
     def from_sequence(path: Path, values: bytes) -> None:
@@ -49,7 +53,7 @@ DEFAULT_ITEMSIZE = 4
 
 class IntArray(Closing):
     array: memoryview[int]
-    source: mmap | bytearray
+    source: mmap | bytes
     path: Path
 
     def __init__(self, path: Path):
@@ -61,13 +65,13 @@ class IntArray(Closing):
             try:
                 self.source = mmap(file.fileno(), 0)
             except ValueError:  # cannot mmap an empty file
-                self.source = bytearray()
+                self.source = b""
         self.array = memoryview(self.source).cast(get_typecode(itemsize))
 
     def __len__(self) -> int:
         return len(self.array)
 
-    def __getitem__(self, i: int, /) -> int:
+    def __getitem__(self, i: int) -> int:
         return self.array[i]
 
     def irange(self, j: int, k: int) -> Iterable[int]:
@@ -411,83 +415,11 @@ class SymbolArrayBuilder(Closing):
 
 
 ################################################################################
-## On-disk maps/dicts from integers to bytestrings
-
-class IntBytesMap(Closing):
-    keys: IntArray
-    values: BytesArray
-
-    def __init__(self, path: Path):
-        keyspath, valspath = self.getpaths(path)
-        self.keys = IntArray(keyspath)
-        self.values = BytesArray(valspath)
-
-    def __len__(self) -> int:
-        return len(self.keys)
-
-
-    def __getitem__(self, key: int, /) -> bytes:
-        pos = binsearch(0, len(self.keys)-1, key, lambda k: self.keys[k])
-        return self.values[pos]
-
-    def irange(self, start_key: int, end_key: int) -> Iterable[bytes]:
-        start, end = binsearch_range(0, len(self.keys)-1, start_key, end_key, lambda k: self.keys[k])
-        return self.values.irange(start, end)
-
-    def close(self) -> None:
-        self.keys.close()
-        self.values.close()
-
-    def sanity_check(self) -> None:
-        self.keys.sanity_check(sorted=True)
-        self.values.sanity_check()
-        assert len(self.keys) == len(self.values), "Different lengths for keys and values"
-
-    def get_sample_item(self, i: int) -> tuple[int, bytes]:
-        key = self.keys[i]
-        return (key, self[key])
-
-    @staticmethod
-    def from_iterable(path: Path, kvpairs: Iterable[tuple[int, bytes]]) -> None:
-        with IntBytesMapBuilder(path) as builder:
-            for key, value in kvpairs:
-                builder.append(key, value)
-
-    @staticmethod
-    def getpaths(path: Path) -> tuple[Path, Path]:
-        return (add_suffix(path, '.keys'), add_suffix(path, '.values'))
-
-
-class IntBytesMapBuilder(Closing):
-    keys_path: Path
-    vals_builder: BytesArrayBuilder
-    keys: list[int]
-    key: int
-
-    def __init__(self, path: Path):
-        self.keys_path, vals_path = IntBytesMap.getpaths(path)
-        self.keys = []
-        self.vals_builder = BytesArrayBuilder(vals_path)
-        self.key = 0
-
-    def append(self, key: int, value: bytes) -> None:
-        assert self.key <= key, f"{self.__class__.__name__}: keys must be positive and in sorted order"
-        self.key = key
-        self.keys.append(key)
-        self.vals_builder.append(value)
-
-    def close(self) -> None:
-        self.vals_builder.close()
-        max_value = self.keys[-1] if self.keys else 0
-        IntArray.from_sequence(self.keys_path, self.keys, max_value=max_value)
-
-
-################################################################################
 ## Show the contents of a collection from the command line
 
 from argparse import Namespace, ArgumentParser
 
-_CLASSES = "IntArray BytesArray SymbolCollection SymbolArray IntBytesMap".split()
+_CLASSES = "IntArray BytesArray SymbolCollection SymbolArray".split()
 
 def print_sample(args: Namespace) -> None:
     classname, path = args.collection

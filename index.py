@@ -8,7 +8,7 @@ import logging
 
 from pyroaring import BitMap
 
-from disk import IntArray, IntBytesMap, Symbol, SymbolRange, SymbolList
+from disk import IntArray, BytesArray, Symbol, SymbolRange, SymbolList
 from corpus import Corpus
 from literals import Template, Instance
 from util import Closing, add_suffix, progress_bar, binsearch_range
@@ -24,7 +24,8 @@ class Index(Closing):
     corpus: Corpus
     template: Template
     smallsets: IntArray
-    bigsets: IntBytesMap
+    bigkeys: IntArray
+    bigsets: BytesArray
     path: Path
     config: dict[str, int]
 
@@ -32,11 +33,12 @@ class Index(Closing):
         self.corpus = corpus
         self.template = template
         index_path = self.indexpath(corpus, template)
-        small_path, big_path, config_path = self.getpaths(index_path)
+        smallsets_path, bigkeys_path, bigsets_path, config_path = self.getpaths(index_path)
         with open(config_path) as configfile:
             self.config = json.load(configfile)
-        self.smallsets = IntArray(small_path)
-        self.bigsets = IntBytesMap(big_path)
+        self.smallsets = IntArray(smallsets_path)
+        self.bigkeys = IntArray(bigkeys_path)
+        self.bigsets = BytesArray(bigsets_path)
 
     def __str__(self) -> str:
         return f"{self.__class__.__name__}: {self.template!s}"
@@ -46,6 +48,7 @@ class Index(Closing):
 
     def close(self) -> None:
         self.smallsets.close()
+        self.bigkeys.close()
         self.bigsets.close()
 
     def search(self, instance: Instance, offset: int = 0) -> BitMap:
@@ -56,23 +59,15 @@ class Index(Closing):
         N = len(self.smallsets) - 1
         search_key = self.get_search_key()
         for sym in symbols:
-            (start_key, end_key) = (sym, sym) if isinstance(sym, int) else sym  # int == Symbol
+            (start_key, end_key) = sym if isinstance(sym, SymbolRange) else (sym, sym)
             with suppress(KeyError):
                 start, end = binsearch_range(0, N, start_key, end_key, search_key)
                 result |= BitMap(self.smallsets.irange(start, end))
                 smallsets_ctr += end+1 - start
-        for sym in symbols:
             with suppress(KeyError):
-                if isinstance(sym, int):  # int == Symbol
-                    result |= BitMap.deserialize(self.bigsets[sym])
-                    bigsets_ctr += 1
-                else:
-                    bmaps = [
-                        BitMap.deserialize(bm)
-                        for bm in self.bigsets.irange(sym.start, sym.end)
-                    ]
-                    result |= BitMap.union(*bmaps)
-                    bigsets_ctr += len(bmaps)
+                start, end = binsearch_range(0, len(self.bigkeys)-1, start_key, end_key, lambda k: self.bigkeys[k])
+                result |= BitMap.union(*map(BitMap.deserialize, self.bigsets.irange(start, end)))
+                bigsets_ctr += end+1 - start
         if not result and min_frequency > 0:
             raise ValueError(f"not found in min-frequency {self.__class__.__name__}")
         if offset:
@@ -88,26 +83,30 @@ class Index(Closing):
 
     def sanity_check(self) -> None:
         logging.info(f"Checking search index: {self.template}")
-        if self.bigsets:
-            self.bigsets.sanity_check()
-        if self.smallsets:
-            prev_pos = -1
-            prev_instance = None
-            for i in progress_bar(range(len(self.smallsets)), desc="Checking index"):
-                pos = self.smallsets.array[i]
-                instance = self.template.instantiate(self.corpus, pos)
-                assert instance is not None
-                if prev_instance is not None:
-                    assert prev_instance <= instance, f"Index position {i}: {prev_instance} > {instance}"  # type: ignore
-                    if prev_instance == instance:
-                        assert prev_pos < pos, f"Index position {i}: {prev_instance} == {instance} but {prev_pos} >= {pos}"
-                prev_pos = pos
-                prev_instance = instance
+        self.bigkeys.sanity_check(sorted=True)
+        self.bigsets.sanity_check()
+        prev_pos = -1
+        prev_instance = None
+        for i in progress_bar(range(len(self.smallsets)), desc="Checking index"):
+            pos = self.smallsets.array[i]
+            instance = self.template.instantiate(self.corpus, pos)
+            assert instance is not None
+            if prev_instance is not None:
+                assert prev_instance <= instance, f"Index position {i}: {prev_instance} > {instance}"  # type: ignore
+                if prev_instance == instance:
+                    assert prev_pos < pos, f"Index position {i}: {prev_instance} == {instance} but {prev_pos} >= {pos}"
+            prev_pos = pos
+            prev_instance = instance
 
 
     @staticmethod
-    def getpaths(indexpath: Path) -> tuple[Path, Path, Path]:
-        return (add_suffix(indexpath, '.smallsets'), add_suffix(indexpath, '.bigsets'), add_suffix(indexpath, '.cfg'))
+    def getpaths(indexpath: Path) -> tuple[Path, Path, Path, Path]:
+        return (
+            add_suffix(indexpath, '.smallsets'),
+            add_suffix(indexpath, '.bigkeys'),
+            add_suffix(indexpath, '.bigsets'),
+            add_suffix(indexpath, '.cfg'),
+        )
 
     @staticmethod
     def indexpath(corpus: Corpus, template: Template) -> Path:

@@ -8,7 +8,7 @@ import logging
 
 from pyroaring import BitMap
 
-from disk import Symbol, IntArrayBuilder, IntBytesMapBuilder
+from disk import Symbol, IntArrayBuilder, BytesArrayBuilder
 from corpus import Corpus
 from literals import Template, TemplateLiteral, Instance
 from index import Index, UnaryIndex
@@ -22,28 +22,31 @@ SORTER_CHOICES = ['bitmap', 'tmpfile', 'cython']
 def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     index_path = Index.indexpath(corpus, template)
     index_path.parent.mkdir(exist_ok=True)
-    small_path, big_path, config_path = Index.getpaths(index_path)
+    smallsets_path, bigkeys_path, bigsets_path, config_path = Index.getpaths(index_path)
     arity = len(template)
     sorter = getattr(args, 'sorter', SORTER_CHOICES[0])
     assert sorter in SORTER_CHOICES
     logging.info(f"Building index {template}, using sorter {sorter}")
     collect = collect_from_template(corpus, template, args)
-    size, max_value, bitmaps = yield_bitmaps(corpus, index_path, collect, arity, sorter, args)
+    size, max_key, bitmaps = yield_bitmaps(corpus, index_path, collect, arity, sorter, args)
 
     # We use the 'bitmaps' iterator to build two search indexes:
-    #  - an IntArray for storing small sets
-    #  - an IntBytesMap for storing large sets
+    #  - smallsets: an IntArray for storing small sets
+    #  - bigkeys: an IntArray for storing keys to big sets
+    #  - bigsets: a BytesArray for storing the big sets as serialized BitMaps
     logging.debug(f"Building index")
     smallset_itemsize = get_integer_size(len(corpus))
-    bigset_itemsize = 3 * get_integer_size(max_value)
-    with IntArrayBuilder(small_path, max_value=len(corpus)) as small_builder:
-        with IntBytesMapBuilder(big_path) as big_builder:
-            for value, bitmap in bitmaps:
-                bigset = bitmap.serialize()
-                if len(bitmap) * smallset_itemsize < len(bigset) + bigset_itemsize:
-                    small_builder.extend(bitmap)
-                else:
-                    big_builder.append(value, bigset)
+    bigset_keysize = 2 * get_integer_size(max_key)
+    with IntArrayBuilder(smallsets_path, max_value=len(corpus)) as smallsets_builder:
+        with IntArrayBuilder(bigkeys_path, max_value=max_key) as bigkeys_builder:
+            with BytesArrayBuilder(bigsets_path) as bigsets_builder:
+                for key, bitmap in bitmaps:
+                    bigset = bitmap.serialize()
+                    if len(bitmap) * smallset_itemsize < len(bigset) + bigset_keysize:
+                        smallsets_builder.extend(bitmap)
+                    else:
+                        bigkeys_builder.append(key)
+                        bigsets_builder.append(bigset)
 
     # Update the config file, and report.
     config: dict[str, int] = {}
@@ -138,21 +141,21 @@ def yield_bitmaps(
     if sorter == 'bitmap':
         bitmaps: dict[int, BitMap] = {}
         size = 0
-        for pos, value in progress_bar(collect, "Collecting tokens", total=len(corpus)):
-            bitmaps.setdefault(value, BitMap()).add(pos)
+        for pos, key in progress_bar(collect, "Collecting tokens", total=len(corpus)):
+            bitmaps.setdefault(key, BitMap()).add(pos)
             size += 1
         logging.debug(f"Sorting {len(bitmaps):,d} bitmaps, {size:,d} values")
         sorted_bitmaps = sorted(bitmaps.items(), key = lambda b:b[0])
-        max_value = sorted_bitmaps[-1][0]
-        return (size, max_value, progress_bar(sorted_bitmaps, "Building index"))
+        max_key = sorted_bitmaps[-1][0]
+        return (size, max_key, progress_bar(sorted_bitmaps, "Building index"))
 
     ## The 'cython' and 'tmpfile' sorters uses a temporary file, so they have no memory issues.
     # First we collect all (value, position) pairs into a temporary binary file.
     tmppath = add_suffix(path, '.tmp')
     rowsize = (arity + 1) * 4
     with open(tmppath, 'w+b') as file:
-        for pos, value in progress_bar(collect, "Collecting tokens", total=len(corpus)):
-            row = (value << 32) + pos
+        for pos, key in progress_bar(collect, "Collecting tokens", total=len(corpus)):
+            row = (key << 32) + pos
             file.write(row.to_bytes(rowsize, 'big'))
         # The number of rows can be calculated from the final file size in bytes.
         size = file.tell() // rowsize
@@ -168,28 +171,28 @@ def yield_bitmaps(
             with mmap(file.fileno(), 0) as bytes_mmap:
                 sort.quicksort(bytes_mmap, rowsize, cutoff = getattr(args, 'cutoff', 1_000_000))
 
-    # Since the file is now sorted, the maximum value is the very last row.
+    # Since the file is now sorted, the maximum key is the very last row.
     with open(tmppath, 'r+b') as file:
         file.seek(-rowsize, 2)
-        max_value = int.from_bytes(file.read(rowsize-4), 'big')
+        max_key = int.from_bytes(file.read(rowsize-4), 'big')
 
-    # Here is an iterator read the sorted file and yields each value together
-    # with the set of positions for that value.
+    # Here is an iterator read the sorted file and yields each key together
+    # with the set of positions for that key.
     def yield_bitmaps_from_tmpfile() -> Iterable[tuple[int, BitMap]]:
         with open(tmppath, 'rb') as file:
-            prev_value = b''
+            prev_key = b''
             bitmap = BitMap()
             for _ in progress_bar(range(size), "Building index"):
-                value, pos = file.read(rowsize-4), file.read(4)
-                if value != prev_value:
+                key, pos = file.read(rowsize-4), file.read(4)
+                if key != prev_key:
                     if bitmap:
-                        yield (int.from_bytes(prev_value, 'big'), bitmap)
+                        yield (int.from_bytes(prev_key, 'big'), bitmap)
                         bitmap = BitMap()
-                    prev_value = value
+                    prev_key = key
                 bitmap.add(int.from_bytes(pos, 'big'))
             if bitmap:
-                yield (int.from_bytes(prev_value, 'big'), bitmap)
+                yield (int.from_bytes(prev_key, 'big'), bitmap)
         if not getattr(args, 'keep_tmpfiles', False):
             tmppath.unlink()
 
-    return (size, max_value, yield_bitmaps_from_tmpfile())
+    return (size, max_key, yield_bitmaps_from_tmpfile())
