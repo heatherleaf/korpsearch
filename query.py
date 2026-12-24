@@ -5,6 +5,7 @@ import itertools
 from typing import Literal
 from collections.abc import Iterable, Sequence
 
+from disk import SymbolList
 from literals import KnownLiteral, DisjunctiveGroup, TemplateLiteral, Template, Instance
 from corpus import Corpus
 from index import Index
@@ -182,9 +183,9 @@ class Query:
             elif query_list:
                 query.extend(*query_list)
         if not no_sentence_breaks:
-            svalue = corpus.get_symbol(SENTENCE, START)
+            svalue = corpus.find_symbol(SENTENCE, START)
             for offset in range(1, len(tokens)):
-                query.append(KnownLiteral(True, offset, SENTENCE, svalue, corpus))
+                query.append(KnownLiteral(True, offset, SENTENCE, SymbolList(svalue), corpus))
         if not query:
             raise ValueError(f"Found no matching query literals")
         assert not all(lit.negative for lit in query), "Cannot handle queries with only negative literals"

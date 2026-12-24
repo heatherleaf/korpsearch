@@ -8,7 +8,7 @@ import logging
 
 from pyroaring import BitMap
 
-from disk import Symbol, IntArrayBuilder, BytesArrayBuilder
+from disk import Symbol, SymbolList, IntArrayBuilder, BytesArrayBuilder
 from corpus import Corpus
 from literals import Template, TemplateLiteral, Instance
 from index import Index, UnaryIndex
@@ -98,7 +98,8 @@ def collect_from_template(corpus: Corpus, template: Template, args: Namespace) -
             (pos, (val1 << 32) + val2)
             for pos in range(size)
             for (val1, val2) in [(features1[pos], features2[pos + offset2])]
-            if val1 and val2 and all(lfeat[pos + loffset] != lval for (lfeat, loffset, lval) in test_literals)
+            if val1 and val2
+            if not any(lval.contains(lfeat[pos + loffset]) for (lfeat, loffset, lval) in test_literals)
         )
 
     # The more complicated case: only record a binary instance if both features are common enough.
@@ -114,7 +115,7 @@ def collect_from_template(corpus: Corpus, template: Template, args: Namespace) -
     cache2: dict[int, bool] = {}
     def unary_min_frequency(unary: UnaryIndex, unary_key: Symbol, cache: dict[int, bool]) -> bool:
         if unary_key not in cache:
-            freq = len(unary.search(Instance([unary_key])))
+            freq = len(unary.search(Instance([SymbolList(unary_key)])))
             cache[unary_key] = freq >= min_freq
         return cache[unary_key]
 
@@ -122,7 +123,7 @@ def collect_from_template(corpus: Corpus, template: Template, args: Namespace) -
         skipped_instances = 0
         for pos in range(size):
             val1, val2 = features1[pos], features2[pos + offset2]
-            if val1 and val2 and all(lfeat[pos + loffset] != lval for (lfeat, loffset, lval) in test_literals):
+            if val1 and val2 and not any(lval.contains(lfeat[pos + loffset]) for (lfeat, loffset, lval) in test_literals):
                 if unary_min_frequency(unary1, val1, cache1) and unary_min_frequency(unary2, val2, cache2):
                     yield (pos, (val1 << 32) + val2)
                 else:

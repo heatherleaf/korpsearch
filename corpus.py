@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from collections.abc import Iterable, Sequence
 
 from corpus_reader import corpus_reader
-from disk import IntArray, SymbolArray, IntArrayBuilder, SymbolArrayBuilder, Symbols, Symbol, SymbolList, SymbolCollection
+from disk import IntArray, SymbolArray, IntArrayBuilder, SymbolArrayBuilder, Symbol, SymbolList, SymbolCollection
 from util import Closing, progress_bar, add_suffix, binsearch_last, Feature, FValue, SENTENCE
 
 ################################################################################
@@ -62,19 +62,16 @@ class Corpus(Closing):
     def symbols(self, feature: Feature) -> SymbolCollection:
         return self.tokens[feature].symbols
 
-    def get_symbol(self, feature: Feature, value: FValue) -> Symbol:
-        return self.symbols(feature).from_bytes(value)
-
-    def find_symbol(self, feature: Feature, value: FValue) -> Symbols:
+    def find_symbol(self, feature: Feature, value: FValue) -> SymbolList:
         try:
-            return self.symbols(feature).from_bytes(value)
+            return SymbolList(self.symbols(feature).from_bytes(value))
         except ValueError:
-            return SymbolList([])
+            return SymbolList()
 
-    def find_symbols_by_prefix(self, feature: Feature, prefix: FValue) -> Symbols:
+    def find_symbols_by_prefix(self, feature: Feature, prefix: FValue) -> SymbolList:
         return self.symbols(feature).find_prefix(prefix)
 
-    def find_symbols_by_regex(self, feature: Feature, regex: str) -> Symbols:
+    def find_symbols_by_regex(self, feature: Feature, regex: str) -> SymbolList:
         return self.symbols(feature).find_regex(regex.encode())
 
     def lookup_symbol(self, feature: Feature, sym: Symbol) -> FValue:

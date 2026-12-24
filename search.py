@@ -215,11 +215,11 @@ def search_corpus(query: Query, args: Namespace) -> BitMap:
 
 def show_result(bmap: BitMap) -> str:
     if not bmap:
-        return "{}#0"
+        return "{}:0"
     elif len(bmap) < 5:
-        return f"{set(bmap)}#{len(bmap)}"
+        return f"{set(bmap)}:{len(bmap)}"
     else:
-        return f"{{{bmap[0]}, {bmap[1]}, ..., {bmap[-1]}}}#{len(bmap)}"
+        return f"{{{bmap[0]}, {bmap[1]}, ..., {bmap[-1]}}}:{len(bmap)}"
 
 
 def main_search(args: Namespace) -> dict[str, Any]:

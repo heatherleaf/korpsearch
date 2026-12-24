@@ -8,9 +8,8 @@ from pathlib import Path
 from mmap import mmap
 from array import array
 from itertools import pairwise
-from typing import Any, Literal, NamedTuple, BinaryIO
-from collections.abc import Iterator, Iterable, Sequence
-from dataclasses import dataclass
+from typing import Any, Literal, BinaryIO, NamedTuple, Self
+from collections.abc import Callable, Iterator, Iterable, Sequence
 
 from util import Closing, add_suffix, get_integer_size, get_typecode, binsearch, binsearch_range, TypeFormat
 
@@ -265,16 +264,28 @@ class SymbolRange(NamedTuple):
     def __str__(self) -> str:
         return f"[{self.start}..{self.end}]"
 
-@dataclass(frozen=True, order=True, init=False)
-class SymbolList:
-    symbols: tuple[Symbol, ...]
-    def __init__(self, symbols: Iterable[Symbol]):
-        # We need to use __setattr__ because the class is frozen:
-        object.__setattr__(self, 'symbols', tuple(symbols))
-    def __str__(self) -> str:
-        return "[" + ",".join(map(str, self.symbols)) + "]"
 
-Symbols = Symbol | SymbolRange | SymbolList
+class SymbolList(tuple[SymbolRange, ...]):
+    def __new__(cls, *items: Symbol | SymbolRange | SymbolList) -> Self:
+        return super().__new__(cls, (
+            sym if isinstance(sym, SymbolRange) else SymbolRange(sym, sym)
+            for syms in items
+            for sym in (syms if isinstance(syms, SymbolList) else (syms,))
+        ))
+
+    def contains(self, sym: Symbol) -> bool:
+        return any(start <= sym <= end for (start, end) in self)
+
+    def __str__(self) -> str:
+        return self.show()
+
+    def show(self, show: Callable[[Symbol], str] = str, max: int = 4) -> str:
+        def show_range(s: SymbolRange) -> str:
+            return show(s[0]) if s[0] == s[1] else show(s[0]) + "-" + show(s[1])
+        if len(self) < max:
+            return ",".join(map(show_range, self))
+        else:
+            return (",".join(map(show_range, self[:max-2])) + "..." + show_range(self[-1]))
 
 
 class SymbolCollection(Closing):
@@ -309,37 +320,40 @@ class SymbolCollection(Closing):
         except (KeyError, IndexError, ValueError):
             raise ValueError(f"Symbol doesn't exist: {name!r}")
 
-    def find_prefix(self, prefix: bytes) -> Symbols:
+    def find_prefix(self, prefix: bytes) -> SymbolList:
         try:
             n = len(prefix)
             ba = self.symbol_array
             start, end = binsearch_range(0, len(self)-1, prefix, prefix, lambda i: ba[i][:n])
-            return SymbolRange(start, end)
+            return SymbolList(SymbolRange(start, end))
         except (KeyError, IndexError, ValueError):
-            return SymbolList([])
+            return SymbolList()
 
-    def find_regex(self, regex: bytes, flags: int = 0) -> Symbols:
+    def find_regex(self, regex: bytes, flags: int = 0) -> SymbolList:
         regex = b'^(?:' + regex + b')$'
         flags |= re.MULTILINE
-        positions = self.symbol_array.starts.array
-        pos = 0
-        syms: list[int] = []
-        for match in re.finditer(regex, self.symbol_array.rawdata.source, flags=flags):
-            start, end = match.span()
-            if start < end:
-                syms.append(binsearch(pos, len(positions), start, lambda i: positions[i]))
-        return SymbolList(syms)
+        def yield_symbols() -> Iterator[Symbol | SymbolRange]:
+            positions = self.symbol_array.starts.array
+            pos = 0
+            for match in re.finditer(regex, self.symbol_array.rawdata.source, flags=flags):
+                start, end = match.span()
+                if start < end:
+                    newpos = binsearch(pos, len(positions), start, lambda i: positions[i])
+                    yield newpos
+                # pos = start
+        return SymbolList(*yield_symbols())
 
-    def find(self, query_type: Literal['exact', 'prefix', 'regex'], query: bytes) -> Symbols:
+    def find(self, query_type: Literal['exact', 'prefix', 'regex'], query: bytes) -> SymbolList:
         try:
             if query_type == 'exact':
-                return self.from_bytes(query)
+                sym = self.from_bytes(query)
+                return SymbolList(sym)
             elif query_type == 'prefix':
                 return self.find_prefix(query)
             else:
                 return self.find_regex(query)
         except (KeyError, IndexError, ValueError):
-            return SymbolList([])
+            return SymbolList()
 
     def close(self) -> None:
         self.symbol_array.close()

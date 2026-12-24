@@ -4,7 +4,7 @@ from typing import NewType
 from collections.abc import Iterator, Collection, Sequence
 from dataclasses import dataclass, field
 
-from disk import Symbols, Symbol, SymbolRange
+from disk import SymbolList
 from corpus import Corpus
 from util import check_feature, Feature, FValue
 
@@ -12,7 +12,7 @@ from util import check_feature, Feature, FValue
 ################################################################################
 ## Literals, templates and instances
 
-Instance = NewType('Instance', Sequence[Symbols])
+Instance = NewType('Instance', Sequence[SymbolList])
 
 
 @dataclass(frozen=True, order=True)
@@ -20,38 +20,27 @@ class KnownLiteral:
     negative: bool
     offset: int
     feature: Feature
-    value: Symbols
+    value: SymbolList
     corpus: Corpus = field(compare=False)
 
     def __post_init__(self) -> None:
         check_feature(self.feature)
+        # We need to use __setattr__ because the class is frozen:
 
     def __str__(self) -> str:
         prefix = f"{self.feature.decode()}:{self.offset}{'#' if self.negative else '='}"
-        def lookup(sym: Symbol) -> str:
-            return self.corpus.lookup_symbol(self.feature, sym).decode()
-        if isinstance(self.value, int):  # int == Symbol
-            return prefix + lookup(self.value)
-        elif isinstance(self.value, SymbolRange):
-            return prefix + "-".join(map(lookup, self.value))
-        else:
-            syms = [lookup(s) for s in self.value.symbols]
-            if len(syms) >= 5:
-                syms[2:len(syms)-1] = ["..."]
-            return f"{prefix}{{{','.join(syms)}}}#{len(self.value.symbols)}"
+        return prefix + self.value.show(lambda sym: self.corpus.lookup_symbol(self.feature, sym).decode())
 
     def is_prefix(self) -> bool:
-        return isinstance(self.value, SymbolRange)
+        return (
+            len(self.value) == 1 and
+            all(start < end for start, end in self.value)
+        )
 
     # unoptimized version for use with Query.check_position
     def check_position(self, corpus: Corpus, pos: int) -> bool:
         value = corpus.tokens[self.feature][pos + self.offset]
-        if isinstance(self.value, int):  # int == Symbol
-            return self.negative != (self.value == value)
-        elif isinstance(self.value, SymbolRange):
-            return self.negative != (self.value[0] <= value <= self.value[1])
-        else: # isinstance(self.value, SymbolList)
-            return self.negative != (value in self.value.symbols)
+        return self.negative != any(start <= value <= end for (start, end) in self.value)
 
     def test(self, pos: int) -> bool:
         return self.check_position(self.corpus, pos)
@@ -69,7 +58,7 @@ class KnownLiteral:
                 offset, valstr = rest.split('#')
                 negative = True
             value = FValue(valstr.encode())
-            symbol = corpus.get_symbol(feature, value)
+            symbol = corpus.find_symbol(feature, value)
             return KnownLiteral(negative, int(offset), feature, symbol, corpus)
         except (ValueError, AssertionError):
             raise ValueError(f"Ill-formed literal: {litstr}")
@@ -156,10 +145,11 @@ class Template:
         for offset in range(self.min_offset(), self.max_offset()+1):
             token = ','.join('?' + lit.feature.decode() for lit in self.template if lit.offset == offset)
             literal = ','.join(
-                f'{lit.feature.decode()}{"≠" if lit.negative else "="}"{val}"'
+                f'{lit.feature.decode()}{"#" if lit.negative else "="}"{sym}"'
                 for lit in self.literals if lit.offset == offset
-                if isinstance(lit.value, int)
-                for val in [lit.corpus.lookup_symbol(lit.feature, lit.value).decode()]
+                for (lval, lval0) in lit.value
+                if lval == lval0
+                for sym in [lit.corpus.lookup_symbol(lit.feature, lval).decode()]
             )
             if literal:
                 tokens.append(token + '|' + literal)
@@ -176,7 +166,10 @@ class Template:
     def instantiate(self, corpus: Corpus, pos: int) -> Instance | None:
         if not all(lit.test(pos) for lit in self.literals):
             return None
-        return Instance(tuple(corpus.tokens[tmpl.feature][pos + tmpl.offset] for tmpl in self.template))
+        return Instance([
+            SymbolList(corpus.tokens[tmpl.feature][pos + tmpl.offset])
+            for tmpl in self.template
+        ])
 
     @staticmethod
     def parse(corpus: Corpus, template_str: str) -> Template:

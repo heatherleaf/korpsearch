@@ -128,10 +128,12 @@ class UnaryIndex(Index):
         assert len(template) == 1, f"UnaryIndex templates must have length 1: {template}"
         super().__init__(corpus, template)
 
-    def encode_instance(self, instance: Instance, min_frequency: int) -> Sequence[Symbol | SymbolRange]:
-        assert len(instance) == 1, f"UnaryIndex instance must have length 1: {instance}"
-        (value,) = instance
-        return value.symbols if isinstance(value, SymbolList) else [value]
+    def encode_instance(self, instance: Instance, min_frequency: int) -> SymbolList:
+        try:
+            (value,) = instance
+            return value
+        except ValueError:
+            raise ValueError(f"Malformed UnaryIndex: {instance}")
 
     def get_search_key(self) -> Callable[[int], int]:
         tmpl = self.template.template[0]
@@ -148,20 +150,15 @@ class BinaryIndex(Index):
         assert len(template) == 2, f"BinaryIndex templates must have length 2: {template}"
         super().__init__(corpus, template)
 
-    def encode_instance(self, instance: Instance, min_frequency: int) -> Sequence[Symbol | SymbolRange]:
-        assert len(instance) == 2, f"BinaryIndex instance must have length 2: {instance}"
-        (left, right) = instance
-        if isinstance(left, SymbolList) or isinstance(right, SymbolList):
-            raise ValueError("BinaryIndex cannot contain symbol lists")
-        if isinstance(left, SymbolRange):
-            raise ValueError("BinaryIndex cannot have a range as left value")
-        if min_frequency > 0 and isinstance(right, SymbolRange):
-            raise ValueError("min-frequency BinaryIndex have a range as right value")
-        leftshifted = left << 32
-        if isinstance(right, SymbolRange):
-            return [SymbolRange(leftshifted + right[0], leftshifted + right[1])]
-        else:
-            return [leftshifted + right]
+    def encode_instance(self, instance: Instance, min_frequency: int) -> SymbolList:
+        try:
+            ([(left_start, left_end)], [(right_start, right_end)]) = instance
+            assert left_start == left_end
+            if min_frequency > 0: assert right_start == right_end
+        except (ValueError, AssertionError):
+            raise ValueError(f"Malformed BinaryIndex: {instance}")
+        leftshifted = left_start << 32
+        return SymbolList(SymbolRange(leftshifted + right_start, leftshifted + right_end))
 
     def get_search_key(self) -> Callable[[int], int]:
         tmpl1, tmpl2 = self.template.template

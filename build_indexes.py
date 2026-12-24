@@ -85,7 +85,7 @@ def main(args: Namespace) -> None:
 
 
 def yield_templates(corpus: Corpus, args: Namespace) -> Iterable[Template]:
-    svalue = corpus.get_symbol(SENTENCE, START)
+    svalue = corpus.find_symbol(SENTENCE, START)
     if args.templates:
         for tmplstr in args.templates:
             tmpl = Template.parse(corpus, tmplstr)
