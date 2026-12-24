@@ -33,11 +33,6 @@ class MappedBinaryFile(Closing):
             i = slice(i, i+1)
         return self.source[i]
 
-    def __setitem__(self, i: int | slice, value: bytes) -> None:
-        if isinstance(i, int):
-            i = slice(i, i+1)
-        self.source[i] = value
-
     def close(self) -> None:
         self.source.close()
 
@@ -78,9 +73,6 @@ class IntArray(Closing):
     def irange(self, j: int, k: int) -> Iterable[int]:
         return self.array[j : k+1]
 
-    def __setitem__(self, i: int, value: int) -> None:
-        self.array[i] = value
-
     def __iter__(self) -> Iterator[int]:
         yield from self.array
 
@@ -88,20 +80,6 @@ class IntArray(Closing):
         self.array.release()
         if isinstance(self.source, mmap):
             self.source.close()
-
-    def truncate(self, newsize: int) -> None:
-        itemsize = self.array.itemsize
-        self.close()
-        with open(self.getpath(self.path), 'r+b') as file:
-            file.truncate(newsize * itemsize)
-            try:
-                self.source = mmap(file.fileno(), 0)
-            except ValueError:  # cannot mmap an empty file
-                self.source = bytearray()
-        self.array = memoryview(self.source).cast(get_typecode(itemsize))
-        config = self.read_config(self.path)
-        config['size'] = newsize
-        self.write_config(self.path, **config)
 
     def sanity_check(self, sorted: bool = False) -> None:
         config = self.read_config(self.path)
@@ -120,40 +98,6 @@ class IntArray(Closing):
         with open(cls.getpath(path), 'wb') as file:
             array(get_typecode(itemsize), values).tofile(file)
         cls.write_config(path, itemsize=itemsize, byteorder=sys.byteorder, size=len(values))
-
-    @classmethod
-    def create(cls, size: int, path: Path, max_value: int = 0, itemsize: int = DEFAULT_ITEMSIZE, **config: Any) -> IntArray:
-        if max_value > 0:
-            itemsize = get_integer_size(max_value)
-        cls.write_config(
-            path,
-            itemsize = itemsize,
-            byteorder = sys.byteorder,
-            size = size,
-            **config,
-        )
-        with open(IntArray.getpath(path), 'wb') as file:
-            file.truncate(size * itemsize)
-        return IntArray(path)
-
-    @staticmethod
-    def build(path: Path, values: Iterable[int], size: int = 0, **config: Any) -> None:
-        if isinstance(values, (list, tuple)):
-            if size:
-                assert size == len(values), "Wrong size"
-            else:
-                size = len(values)
-        elif not size:
-            values = list(values)
-            size = len(values)
-        array = IntArray.create(size, path, **config)
-        i = -1
-        for i, val in enumerate(values):
-            array[i] = val
-        realsize = i + 1
-        if realsize < size:
-            array.truncate(realsize)
-        array.close()
 
     @classmethod
     def read_config(cls, path: Path) -> dict[str, Any]:
@@ -270,19 +214,6 @@ class BytesArray(Closing):
 
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
         return (i, self[i])
-
-    @staticmethod
-    def build(path: Path, values: Iterable[bytes]) -> int:
-        startspath, rawpath = BytesArray.getpaths(path)
-        pos = 0
-        starts: list[int] = [pos]
-        with open(rawpath, 'wb') as rawfile:
-            for val in values:
-                rawfile.write(val)
-                pos += len(val)
-                starts.append(pos)
-        IntArray.build(startspath, starts, len(starts), max_value=starts[-1])
-        return len(starts) - 1
 
     @staticmethod
     def from_iterable(path: Path, values: Iterable[bytes]) -> None:
@@ -416,11 +347,11 @@ class SymbolCollection(Closing):
         return self.symbol_array.get_sample_item(i)
 
     @staticmethod
-    def from_iterable(path: Path, names: Iterable[bytes]) -> int:
+    def from_iterable(path: Path, names: Iterable[bytes]) -> None:
         names = {n + b'\n' for n in names} | {b'\n'}
         namelist = sorted(names)
         assert namelist[0] == b'\n'
-        return BytesArray.build(path, namelist)
+        BytesArray.from_iterable(path, namelist)
 
 
 ################################################################################
@@ -444,9 +375,6 @@ class SymbolArray(Closing):
     def __getitem__(self, i: int) -> Symbol:
         return self.array[i]
 
-    def __setitem__(self, i: int, value: Symbol) -> None:
-        self.array[i] = value
-
     def __iter__(self) -> Iterator[Symbol]:
         yield from self.array
 
@@ -461,19 +389,13 @@ class SymbolArray(Closing):
         return (i, f"{self[i]:8d} --> {self.symbols.to_bytes(self[i]).decode(errors='ignore')}")
 
     @staticmethod
-    def create(path: Path, names: Iterable[bytes], max_size: int) -> SymbolArray:
-        arrpath, symspath = SymbolArray.getpaths(path)
-        nsymbols = SymbolCollection.from_iterable(symspath, names)
-        IntArray.create(max_size, path, max_value=nsymbols)
-        return SymbolArray(arrpath, preload=True)
-
-    @staticmethod
     def getpaths(path: Path) -> tuple[Path, Path]:
         return (path, add_suffix(path, '.symbols'))
 
 
 class SymbolArrayBuilder(Closing):
     builder: IntArrayBuilder
+    symbols: SymbolCollection
 
     def __init__(self, path: Path, names: Iterable[bytes], preload: bool = True):
         arr_path, syms_path = SymbolArray.getpaths(path)
@@ -524,13 +446,6 @@ class IntBytesMap(Closing):
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
         key = self.keys[i]
         return (key, self[key])
-
-    @staticmethod
-    def build(path: Path, keys: Iterable[int], values: Iterable[bytes], **xargs: Any) -> None:
-        # Note: the 'keys' must be sorted!
-        keyspath, valspath = IntBytesMap.getpaths(path)
-        IntArray.build(keyspath, keys, **xargs)
-        BytesArray.build(valspath, values)
 
     @staticmethod
     def from_iterable(path: Path, kvpairs: Iterable[tuple[int, bytes]]) -> None:

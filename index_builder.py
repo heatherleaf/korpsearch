@@ -8,12 +8,12 @@ import logging
 
 from pyroaring import BitMap
 
-from disk import IntArray, Symbol, BytesArray, IntBytesMap
+from disk import Symbol, IntArrayBuilder, IntBytesMapBuilder
 from corpus import Corpus
 from literals import Template, TemplateLiteral, Instance
 from index import Index, UnaryIndex
 import sort
-from util import add_suffix, progress_bar
+from util import add_suffix, progress_bar, get_integer_size
 
 # Possible sorting alternatives, the first is the default:
 SORTER_CHOICES = ['bitmap', 'tmpfile', 'cython']
@@ -22,6 +22,7 @@ SORTER_CHOICES = ['bitmap', 'tmpfile', 'cython']
 def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     index_path = Index.indexpath(corpus, template)
     index_path.parent.mkdir(exist_ok=True)
+    small_path, big_path, config_path = Index.getpaths(index_path)
     arity = len(template)
     sorter = getattr(args, 'sorter', SORTER_CHOICES[0])
     assert sorter in SORTER_CHOICES
@@ -33,28 +34,16 @@ def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     #  - an IntArray for storing small sets
     #  - an IntBytesMap for storing large sets
     logging.debug(f"Building index")
-    keyspath, valspath = IntBytesMap.getpaths(index_path)
-    def yield_bigset_values() -> Iterable[bytes]:
-        smallsets = IntArray.create(size, index_path, max_value=size)
-        bigset_keys = IntArray.create(size, keyspath, max_value=max_value)
-        smallset_itemsize = smallsets.array.itemsize
-        bigset_itemsize = 3 * bigset_keys.array.itemsize
-        smallsets_ctr = bigsets_ctr = 0
-        for value, bitmap in bitmaps:
-            bigset = bitmap.serialize()
-            if len(bitmap) * smallset_itemsize < len(bigset) + bigset_itemsize:
-                for n in bitmap:
-                    smallsets[smallsets_ctr] = n
-                    smallsets_ctr += 1
-            else:
-                bigset_keys[bigsets_ctr] = value
-                bigsets_ctr += 1
-                yield bigset
-        smallsets.truncate(smallsets_ctr)
-        smallsets.close()
-        bigset_keys.truncate(bigsets_ctr)
-        bigset_keys.close()
-    BytesArray.build(valspath, yield_bigset_values())
+    smallset_itemsize = get_integer_size(len(corpus))
+    bigset_itemsize = 3 * get_integer_size(max_value)
+    with IntArrayBuilder(small_path, max_value=len(corpus)) as small_builder:
+        with IntBytesMapBuilder(big_path) as big_builder:
+            for value, bitmap in bitmaps:
+                bigset = bitmap.serialize()
+                if len(bitmap) * smallset_itemsize < len(bigset) + bigset_itemsize:
+                    small_builder.extend(bitmap)
+                else:
+                    big_builder.append(value, bigset)
 
     # Update the config file, and report.
     config: dict[str, int] = {}
@@ -62,11 +51,11 @@ def build_index(corpus: Corpus, template: Template, args: Namespace) -> None:
     config['size'] = size
     if arity > 1 and (min_freq := getattr(args, 'min_frequency', 0)):
         config['min_frequency'] = min_freq
-    with open(Index.getconfigpath(index_path), "w") as configfile:
+    with open(config_path, "w") as configfile:
         print(json.dumps(config), file=configfile)
     with Index(corpus, template) as index:
-        smallsize = len(index.smallsets or ())
-        nbigsets = len(index.bigsets or ())
+        smallsize = len(index.smallsets)
+        nbigsets = len(index.bigsets)
         avgbigsize = round((len(index) - smallsize) / nbigsets) if nbigsets > 0 else 0
         logging.info(f"Built {template}, size {len(index):,d}: total {smallsize:,d} in small sets, the rest in {nbigsets:,d} big sets, avg. size {avgbigsize:,d}")
 
@@ -175,8 +164,9 @@ def yield_bitmaps(
         sort_index(tmppath, size, rowsize)
     else:
         logging.debug(f"Sorting {size:,d} rows")
-        with open(tmppath, 'r+b') as file, mmap(file.fileno(), 0) as bytes_mmap:
-            sort.quicksort(bytes_mmap, rowsize, cutoff = getattr(args, 'cutoff', 1_000_000))
+        with open(tmppath, 'r+b') as file:
+            with mmap(file.fileno(), 0) as bytes_mmap:
+                sort.quicksort(bytes_mmap, rowsize, cutoff = getattr(args, 'cutoff', 1_000_000))
 
     # Since the file is now sorted, the maximum value is the very last row.
     with open(tmppath, 'r+b') as file:

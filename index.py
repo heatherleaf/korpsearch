@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from contextlib import suppress
 import json
 import logging
 
@@ -19,76 +20,59 @@ from util import Closing, add_suffix, progress_bar, binsearch_range
 ## This is a kind of modified suffix array - a "pruned" SA if you like
 
 class Index(Closing):
-    dir_suffix: str = '.indexes'
+    dir_suffix = '.indexes'
     corpus: Corpus
     template: Template
-    smallsets: IntArray | None
-    bigsets: IntBytesMap | None
+    smallsets: IntArray
+    bigsets: IntBytesMap
     path: Path
+    config: dict[str, int]
 
     def __init__(self, corpus: Corpus, template: Template) -> None:
         self.corpus = corpus
         self.template = template
-        self.path = self.indexpath(corpus, template)
-        try:
-            self.smallsets = IntArray(self.path)
-        except FileNotFoundError:
-            self.smallsets = None
-        try:
-            self.bigsets = IntBytesMap(self.path)
-        except FileNotFoundError:
-            self.bigsets = None
-        if self.smallsets is None and self.bigsets is None:
-            raise FileNotFoundError(f"Index does not exist: {self.path}")
+        index_path = self.indexpath(corpus, template)
+        small_path, big_path, config_path = self.getpaths(index_path)
+        with open(config_path) as configfile:
+            self.config = json.load(configfile)
+        self.smallsets = IntArray(small_path)
+        self.bigsets = IntBytesMap(big_path)
 
     def __str__(self) -> str:
-        return self.__class__.__name__ + ':' + str(self.template)
+        return f"{self.__class__.__name__}: {self.template!s}"
 
     def __len__(self) -> int:
-        return self.getconfig()['size']
-
-    def getconfig(self) -> dict[str, int]:
-        with open(self.getconfigpath(self.path)) as configfile:
-            return json.load(configfile)  # type: ignore
+        return self.config['size']
 
     def close(self) -> None:
-        if self.smallsets:
-            self.smallsets.close()
-        if self.bigsets:
-            self.bigsets.close()
+        self.smallsets.close()
+        self.bigsets.close()
 
     def search(self, instance: Instance, offset: int = 0) -> BitMap:
-        min_frequency = self.getconfig().get("min_frequency", 0)
+        min_frequency = self.config.get("min_frequency", 0)
         symbols = self.encode_instance(instance, min_frequency)
         smallsets_ctr = bigsets_ctr = 0
         result = BitMap()
-        if self.smallsets:
-            N = len(self.smallsets) - 1
-            search_key = self.get_search_key()
-            for sym in symbols:
-                (start_key, end_key) = (sym, sym) if isinstance(sym, int) else sym  # int == Symbol
-
-                try:
-                    start, end = binsearch_range(0, N, start_key, end_key, search_key)
-                    result |= BitMap(self.smallsets.irange(start, end))
-                    smallsets_ctr += end+1 - start
-                except KeyError:
-                    pass
-        if self.bigsets:
-            for sym in symbols:
-                try:
-                    if isinstance(sym, int):  # int == Symbol
-                        result |= BitMap.deserialize(self.bigsets[sym])
-                        bigsets_ctr += 1
-                    else:
-                        bmaps = [
-                            BitMap.deserialize(bm)
-                            for bm in self.bigsets.irange(sym.start, sym.end)
-                        ]
-                        result |= BitMap.union(*bmaps)
-                        bigsets_ctr += len(bmaps)
-                except KeyError:
-                    pass
+        N = len(self.smallsets) - 1
+        search_key = self.get_search_key()
+        for sym in symbols:
+            (start_key, end_key) = (sym, sym) if isinstance(sym, int) else sym  # int == Symbol
+            with suppress(KeyError):
+                start, end = binsearch_range(0, N, start_key, end_key, search_key)
+                result |= BitMap(self.smallsets.irange(start, end))
+                smallsets_ctr += end+1 - start
+        for sym in symbols:
+            with suppress(KeyError):
+                if isinstance(sym, int):  # int == Symbol
+                    result |= BitMap.deserialize(self.bigsets[sym])
+                    bigsets_ctr += 1
+                else:
+                    bmaps = [
+                        BitMap.deserialize(bm)
+                        for bm in self.bigsets.irange(sym.start, sym.end)
+                    ]
+                    result |= BitMap.union(*bmaps)
+                    bigsets_ctr += len(bmaps)
         if not result and min_frequency > 0:
             raise ValueError(f"not found in min-frequency {self.__class__.__name__}")
         if offset:
@@ -122,8 +106,8 @@ class Index(Closing):
 
 
     @staticmethod
-    def getconfigpath(path: Path) -> Path:
-        return add_suffix(path, '.cfg')
+    def getpaths(indexpath: Path) -> tuple[Path, Path, Path]:
+        return (add_suffix(indexpath, '.smallsets'), add_suffix(indexpath, '.bigsets'), add_suffix(indexpath, '.cfg'))
 
     @staticmethod
     def indexpath(corpus: Corpus, template: Template) -> Path:
@@ -151,7 +135,6 @@ class UnaryIndex(Index):
         return value.symbols if isinstance(value, SymbolList) else [value]
 
     def get_search_key(self) -> Callable[[int], int]:
-        assert self.smallsets
         tmpl = self.template.template[0]
         features = self.corpus.tokens[tmpl.feature]
         offset = tmpl.offset
@@ -182,7 +165,6 @@ class BinaryIndex(Index):
             return [leftshifted + right]
 
     def get_search_key(self) -> Callable[[int], int]:
-        assert self.smallsets
         tmpl1, tmpl2 = self.template.template
         offset1, offset2 = tmpl1.offset, tmpl2.offset
         features1 = self.corpus.tokens[tmpl1.feature]

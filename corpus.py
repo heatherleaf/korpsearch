@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from collections.abc import Iterable, Sequence
 
 from corpus_reader import corpus_reader
-from disk import IntArray, SymbolArray, Symbols, Symbol, SymbolList, SymbolCollection
+from disk import IntArray, SymbolArray, IntArrayBuilder, SymbolArrayBuilder, Symbols, Symbol, SymbolList, SymbolCollection
 from util import Closing, progress_bar, add_suffix, binsearch_last, Feature, FValue, SENTENCE
 
 ################################################################################
@@ -179,25 +179,25 @@ class Corpus(Closing):
         logging.debug(f" --> read {sum(map(len, stringsets))} distinct strings, {n_sentences} sentences, {n_tokens} tokens")
 
         path = basedir / Corpus.sentences_path
-        with IntArray.create(n_sentences+1, path, max_value = n_tokens) as sentence_array:
-            sentence_array[0] = 0  # sentence 0 doesn't exist
+        with IntArrayBuilder(path, max_value=n_tokens) as sentence_builder:
+            sentence_builder.append(0)  # sentence 0 doesn't exist
 
             with ExitStack() as stack:  # to close all feature builders at once
-                feature_builders: list[SymbolArray] = []
+                feature_builders: list[SymbolArrayBuilder] = []
                 for feature, strings in zip(features, stringsets):
                     path = Corpus.indexpath(basedir, feature)
                     path.parent.mkdir(exist_ok=True)
-                    str_array = stack.enter_context(SymbolArray.create(path, strings, n_tokens))
+                    str_array = stack.enter_context(SymbolArrayBuilder(path, strings))
                     feature_builders.append(str_array)
 
                 corpus = stack.enter_context(corpus_reader(corpusfile, "Building indexes", args))
                 ctr = 0
-                for n, sentence in enumerate(corpus.sentences(), 1):
-                    sentence_array[n] = ctr
+                for sentence in corpus.sentences():
+                    sentence_builder.append(ctr)
+                    ctr += len(sentence)
                     for token in sentence:
                         for builder, value in zip(feature_builders, token):
-                            builder[ctr] = builder.symbols.from_bytes(value)
-                        ctr += 1
+                            builder.append(value)
                 assert ctr == n_tokens
 
         logging.info(f"Built corpus index, {n_tokens:,d} tokens, {n_sentences:,d} sentences")
