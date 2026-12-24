@@ -63,11 +63,11 @@ class Corpus(Closing):
         return self.tokens[feature].symbols
 
     def get_symbol(self, feature: Feature, value: FValue) -> Symbol:
-        return self.symbols(feature).to_symbol(value)
+        return self.symbols(feature).from_bytes(value)
 
     def find_symbol(self, feature: Feature, value: FValue) -> Symbols:
         try:
-            return self.symbols(feature).to_symbol(value)
+            return self.symbols(feature).from_bytes(value)
         except ValueError:
             return SymbolList([])
 
@@ -78,7 +78,7 @@ class Corpus(Closing):
         return self.symbols(feature).find_regex(regex.encode())
 
     def lookup_symbol(self, feature: Feature, sym: Symbol) -> FValue:
-        return FValue(self.tokens[feature].symbols.to_name(sym))
+        return FValue(self.tokens[feature].symbols.to_bytes(sym))
 
     def num_sentences(self) -> int:
         return len(self.sentence_pointers)-1
@@ -113,7 +113,7 @@ class Corpus(Closing):
             if p == pos:
                 tokens.append('[')
             tokens.append('/'.join(
-                symbol_array.symbols.to_name(symbol_array[p]).decode()
+                symbol_array.symbols.to_bytes(symbol_array[p]).decode()
                 for feat in features
                 for symbol_array in [self.tokens[feat]]
             ))
@@ -145,7 +145,7 @@ class Corpus(Closing):
         sentence_pointers = self.sentence_pointers.array
         assert sentence_pointers[0] == sentence_pointers[1] == 0, "Sentence 0 should not exist"
         sentence = 1
-        sval = sentence_index.symbols.to_symbol(SENTENCE)
+        sval = sentence_index.symbols.from_bytes(SENTENCE)
         for token, sval_ in enumerate(progress_bar(sentence_index, "Checking sentences")):
             if sval == sval_:
                 assert sentence_pointers[sentence] == token, f"Sentence {sentence} doesn't point to the right token position"
@@ -196,7 +196,7 @@ class Corpus(Closing):
                     sentence_array[n] = ctr
                     for token in sentence:
                         for builder, value in zip(feature_builders, token):
-                            builder[ctr] = builder.symbols.to_symbol(value)
+                            builder[ctr] = builder.symbols.from_bytes(value)
                         ctr += 1
                 assert ctr == n_tokens
 

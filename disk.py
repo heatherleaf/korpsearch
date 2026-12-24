@@ -8,7 +8,7 @@ from pathlib import Path
 from mmap import mmap
 from array import array
 from itertools import pairwise
-from typing import overload, Any, NamedTuple, BinaryIO
+from typing import Any, Literal, NamedTuple, BinaryIO
 from collections.abc import Iterator, Iterable, Sequence
 from dataclasses import dataclass
 
@@ -22,7 +22,7 @@ class MappedBinaryFile(Closing):
     source: mmap
 
     def __init__(self, path: Path):
-        with open(self.getpath(path), 'r+b') as file:
+        with open(path, 'r+b') as file:
             self.source = mmap(file.fileno(), 0)
 
     def __len__(self) -> int:
@@ -41,14 +41,10 @@ class MappedBinaryFile(Closing):
     def close(self) -> None:
         self.source.close()
 
-    @classmethod
-    def from_sequence(cls, path: Path, values: bytes) -> None:
-        with open(cls.getpath(path), 'wb') as file:
-            file.write(values)
-
     @staticmethod
-    def getpath(path: Path) -> Path:
-        return add_suffix(path, '.ba')
+    def from_sequence(path: Path, values: bytes) -> None:
+        with open(path, 'wb') as file:
+            file.write(values)
 
 
 ################################################################################
@@ -57,11 +53,11 @@ class MappedBinaryFile(Closing):
 DEFAULT_ITEMSIZE = 4
 
 class IntArray(Closing):
-    array: memoryview
+    array: memoryview[int]
     source: mmap | bytearray
     path: Path
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path):
         config = self.read_config(path)
         assert config['byteorder'] == sys.byteorder, f"Cannot handle byteorder {config['byteorder']}"
         itemsize = config['itemsize']
@@ -76,15 +72,11 @@ class IntArray(Closing):
     def __len__(self) -> int:
         return len(self.array)
 
-    @overload
-    def __getitem__(self, i: int, /) -> int: ...
-    @overload
-    def __getitem__(self, i: slice, /) -> memoryview[int]: ...
-    def __getitem__(self, i: int | slice) -> int | memoryview[int]:
+    def __getitem__(self, i: int, /) -> int:
         return self.array[i]
 
-    def slice(self, j: int, k: int) -> memoryview:
-        return self.array[j:k]
+    def irange(self, j: int, k: int) -> Iterable[int]:
+        return self.array[j : k+1]
 
     def __setitem__(self, i: int, value: int) -> None:
         self.array[i] = value
@@ -115,9 +107,8 @@ class IntArray(Closing):
         config = self.read_config(self.path)
         assert len(self) == config['size'], "Size mismatch"
         if sorted:
-            prev = -1
-            for val in self:
-                assert prev <= val, "Sorted IntArray is not sorted"
+            for i, j in pairwise(self.array):
+                assert i <= j, "Not sorted"
 
     def get_sample_item(self, i: int) -> tuple[int, int]:
         return (i, self[i])
@@ -229,62 +220,53 @@ class IntArrayBuilder(Closing):
 ## Note: if you want to use .finditer(), the strings *must not* contain newlines \n
 
 class BytesArray(Closing):
-    _starts: IntArray
-    _rawdata: mmap | bytes
+    starts: IntArray
+    rawdata: MappedBinaryFile
 
-    def __init__(self, path: Path) -> None:
-        startspath, rawpath = self.getpaths(path)
-        self._starts = IntArray(startspath)
-        with open(rawpath, 'r+b') as file:
-            try:
-                self._rawdata = mmap(file.fileno(), 0)
-            except ValueError:  # "cannot mmap an empty file"
-                self._rawdata = b""
+    def __init__(self, path: Path):
+        starts_path, raw_path = self.getpaths(path)
+        self.starts = IntArray(starts_path)
+        self.rawdata = MappedBinaryFile(raw_path)
 
     def __len__(self) -> int:
-        return len(self._starts) - 1
+        return len(self.starts) - 1
 
     def __getitem__(self, i: int) -> bytes:
-        starts = self._starts.array
-        start, end = starts[i], starts[i+1]
-        return self._rawdata[start:end]
+        start, end = self.starts[i], self.starts[i+1]
+        return self.rawdata[start:end]
 
-    def slice(self, j: int, k: int) -> list[bytes]:
-        starts = self._starts.array
-        raw = self._rawdata
-        return [raw[start:end] for start, end in pairwise(starts[j:k+1])]
-        # return [raw[start:end] for i in range(j, k) for start, end in [(starts[i], starts[i+1])]]
+    def irange(self, j: int, k: int) -> Iterable[bytes]:
+        return (
+            self.rawdata[start:end]
+            for start, end in pairwise(self.starts.irange(j, k+1))
+        )
 
     def __iter__(self) -> Iterator[bytes]:
-        for start, end in pairwise(self._starts):
-            yield self._rawdata[start:end]
+        for start, end in pairwise(self.starts):
+            yield self.rawdata[start:end]
 
-    def __setitem__(self, i: int, value: bytes) -> None:
-        raise TypeError("'BytesArray' does not support item assignment")
+    def lookup(self, value: bytes) -> int:
+        return binsearch(0, len(self.starts)-1, value, lambda i: self[i])
+
+    def lookup_prefix(self, prefix: bytes) -> slice:
+        n = len(prefix)
+        start, end = binsearch_range(0, len(self)-1, prefix, prefix, lambda i: self[i][:n])
+        return slice(start, end+1)
 
     def close(self) -> None:
-        self._starts.close()
-        if isinstance(self._rawdata, mmap):
-            self._rawdata.close()
+        self.starts.close()
+        self.rawdata.close()
 
-    def finditer(self, regex: bytes, flags: int = 0) -> Iterable[int]:
-        regex = b'^(?:' + regex + b')$'
-        flags |= re.MULTILINE
-        positions = self._starts.array
-        pos = 0
-        for match in re.finditer(regex, self._rawdata, flags=flags):
-            start, end = match.span()
-            if start < end:
-                yield binsearch(pos, len(positions), start, lambda i: positions[i])
-
-    def sanity_check(self, accept_newlines: bool = False) -> None:
-        starts = self._starts.array
-        rawdata = self._rawdata
-        assert starts[0] == 0 and starts[-1] == len(rawdata)
-        for start, end in pairwise(starts):
-            assert start <= end, f"'BytesArray' position error: {start} > {end}"
-            if not accept_newlines:
-                assert b'\n' not in rawdata[start:end-1], f"'BytesArray' value contains newline '\\n'"
+    def sanity_check(self, no_newlines: bool = False, sorted: bool = False) -> None:
+        assert self.starts[0] == 0
+        assert self.starts[-1] == len(self.rawdata)
+        self.starts.sanity_check(sorted=True)
+        if no_newlines:
+           for value in self:
+                assert b'\n' not in value[:-1], "No newlines allowed"
+        if sorted:
+            for val1, val2 in pairwise(self):
+                assert val1 < val2, "Values must be sortred"
 
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
         return (i, self[i])
@@ -303,18 +285,50 @@ class BytesArray(Closing):
         return len(starts) - 1
 
     @staticmethod
+    def from_iterable(path: Path, values: Iterable[bytes]) -> None:
+        with BytesArrayBuilder(path) as builder:
+            for vals in values:
+                builder.append(vals)
+
+    @staticmethod
     def getpaths(path: Path) -> tuple[Path, Path]:
         return (add_suffix(path, '.starts'), add_suffix(path, '.rawdata'))
+
+
+class BytesArrayBuilder(Closing):
+    starts_path: Path
+    rawdata_file: BinaryIO
+    starts: list[int]
+    pos: int
+
+    def __init__(self, path: Path):
+        self.starts_path, rawdata_path = BytesArray.getpaths(path)
+        self.rawdata_file = open(rawdata_path, 'wb')
+        self.starts = []
+        self.pos = 0
+
+    def append(self, val: bytes) -> None:
+        self.starts.append(self.pos)
+        self.rawdata_file.write(val)
+        self.pos += len(val)
+
+    def close(self) -> None:
+        self.starts.append(self.pos)
+        self.rawdata_file.close()
+        max_value = self.starts[-1] if self.starts else 0
+        IntArray.from_sequence(self.starts_path, self.starts, max_value=max_value)
 
 
 ################################################################################
 ## Symbols (interned bytestrings)
 
-Symbol = int
+type Symbol = int
 
 class SymbolRange(NamedTuple):
     start: Symbol
     end: Symbol
+    def __str__(self) -> str:
+        return f"[{self.start}..{self.end}]"
 
 @dataclass(frozen=True, order=True, init=False)
 class SymbolList:
@@ -322,74 +336,91 @@ class SymbolList:
     def __init__(self, symbols: Iterable[Symbol]):
         # We need to use __setattr__ because the class is frozen:
         object.__setattr__(self, 'symbols', tuple(symbols))
+    def __str__(self) -> str:
+        return "[" + ",".join(map(str, self.symbols)) + "]"
 
 Symbols = Symbol | SymbolRange | SymbolList
 
 
 class SymbolCollection(Closing):
-    _bytesarray: BytesArray
+    symbol_array: BytesArray
     _preload: dict[bytes, Symbol]
 
-    def __init__(self, path: Path, preload: bool = False) -> None:
-        self._bytesarray = BytesArray(path)
+    def __init__(self, path: Path, preload: bool = False):
+        self.symbol_array = BytesArray(path)
         self._preload = {}
         if preload:
             self.preload()
 
     def __len__(self) -> int:
-        return len(self._bytesarray)
+        return len(self.symbol_array)
 
     def preload(self) -> None:
         if not self._preload:
             self._preload = {}
             for i in range(len(self)):
-                name = self._bytesarray[i] [:-1]
+                name = self.symbol_array[i] [:-1]
                 self._preload[name] = i
 
-    def to_name(self, index: Symbol) -> bytes:
-        return self._bytesarray[index] [:-1]
+    def to_bytes(self, index: Symbol) -> bytes:
+        return self.symbol_array[index] [:-1]
 
-    def to_symbol(self, name: bytes) -> Symbol:
+    def from_bytes(self, name: bytes) -> Symbol:
         try:
             if self._preload:
                 return self._preload[name]
             else:
-                ba = self._bytesarray
-                return binsearch(0, len(self)-1, name + b'\n', lambda i: ba[i])
+                return self.symbol_array.lookup(name + b'\n')
         except (KeyError, IndexError, ValueError):
-            raise ValueError(f"Symbol doesn't exist: {name.decode(errors='ignore')}")
+            raise ValueError(f"Symbol doesn't exist: {name!r}")
 
     def find_prefix(self, prefix: bytes) -> Symbols:
         try:
             n = len(prefix)
-            ba = self._bytesarray
+            ba = self.symbol_array
             start, end = binsearch_range(0, len(self)-1, prefix, prefix, lambda i: ba[i][:n])
             return SymbolRange(start, end)
         except (KeyError, IndexError, ValueError):
             return SymbolList([])
 
     def find_regex(self, regex: bytes, flags: int = 0) -> Symbols:
-        return SymbolList(self._bytesarray.finditer(regex, flags))
+        regex = b'^(?:' + regex + b')$'
+        flags |= re.MULTILINE
+        positions = self.symbol_array.starts.array
+        pos = 0
+        syms: list[int] = []
+        for match in re.finditer(regex, self.symbol_array.rawdata.source, flags=flags):
+            start, end = match.span()
+            if start < end:
+                syms.append(binsearch(pos, len(positions), start, lambda i: positions[i]))
+        return SymbolList(syms)
+
+    def find(self, query_type: Literal['exact', 'prefix', 'regex'], query: bytes) -> Symbols:
+        try:
+            if query_type == 'exact':
+                return self.from_bytes(query)
+            elif query_type == 'prefix':
+                return self.find_prefix(query)
+            else:
+                return self.find_regex(query)
+        except (KeyError, IndexError, ValueError):
+            return SymbolList([])
 
     def close(self) -> None:
-        self._bytesarray.close()
+        self.symbol_array.close()
 
     def sanity_check(self) -> None:
-        self._bytesarray.sanity_check()
-        old = None
-        for name in self._bytesarray:
-            if old is not None:
-                assert old < name, f"{self.__class__.__name__} order error: {old!r} >= {name!r}"
-            old = name
+        self.symbol_array.sanity_check(no_newlines=True, sorted=True)
 
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
-        return self._bytesarray.get_sample_item(i)
+        return self.symbol_array.get_sample_item(i)
 
     @staticmethod
-    def build(path: Path, names: Iterable[bytes]) -> int:
-        names = sorted({b'\n'} | {n + b'\n' for n in names})
-        assert names[0] == b'\n'
-        return BytesArray.build(path, names)
+    def from_iterable(path: Path, names: Iterable[bytes]) -> int:
+        names = {n + b'\n' for n in names} | {b'\n'}
+        namelist = sorted(names)
+        assert namelist[0] == b'\n'
+        return BytesArray.build(path, namelist)
 
 
 ################################################################################
@@ -399,19 +430,19 @@ class SymbolArray(Closing):
     symbols: SymbolCollection
     array: IntArray
 
-    def __init__(self, path: Path, preload: bool = False) -> None:
+    def __init__(self, path: Path, preload: bool = False):
         arrpath, symspath = SymbolArray.getpaths(path)
         self.array = IntArray(arrpath)
         self.symbols = SymbolCollection(symspath, preload)
 
-    def raw(self) -> memoryview[Symbol]:
+    def raw(self) -> Sequence[Symbol]:
         return self.array.array
 
     def __len__(self) -> int:
         return len(self.array)
 
     def __getitem__(self, i: int) -> Symbol:
-        return self.array.array[i]
+        return self.array[i]
 
     def __setitem__(self, i: int, value: Symbol) -> None:
         self.array[i] = value
@@ -427,12 +458,12 @@ class SymbolArray(Closing):
         self.symbols.sanity_check()
 
     def get_sample_item(self, i: int) -> tuple[int, str]:
-        return (i, f"{self[i]:8d} --> {self.symbols.to_name(self[i]).decode(errors='ignore')}")
+        return (i, f"{self[i]:8d} --> {self.symbols.to_bytes(self[i]).decode(errors='ignore')}")
 
     @staticmethod
     def create(path: Path, names: Iterable[bytes], max_size: int) -> SymbolArray:
         arrpath, symspath = SymbolArray.getpaths(path)
-        nsymbols = SymbolCollection.build(symspath, names)
+        nsymbols = SymbolCollection.from_iterable(symspath, names)
         IntArray.create(max_size, path, max_value=nsymbols)
         return SymbolArray(arrpath, preload=True)
 
@@ -441,46 +472,58 @@ class SymbolArray(Closing):
         return (path, add_suffix(path, '.symbols'))
 
 
+class SymbolArrayBuilder(Closing):
+    builder: IntArrayBuilder
+
+    def __init__(self, path: Path, names: Iterable[bytes], preload: bool = True):
+        arr_path, syms_path = SymbolArray.getpaths(path)
+        SymbolCollection.from_iterable(syms_path, names)
+        self.symbols = SymbolCollection(syms_path, preload=preload)
+        self.builder = IntArrayBuilder(arr_path, max_value=len(self.symbols))
+
+    def append(self, name: bytes) -> None:
+        self.builder.append(self.symbols.from_bytes(name))
+
+    def close(self) -> None:
+        self.builder.close()
+
+
 ################################################################################
 ## On-disk maps/dicts from integers to bytestrings
 
 class IntBytesMap(Closing):
-    _keys: IntArray
-    _values: BytesArray
+    keys: IntArray
+    values: BytesArray
 
     def __init__(self, path: Path):
         keyspath, valspath = self.getpaths(path)
-        self._keys = IntArray(keyspath)
-        self._values = BytesArray(valspath)
+        self.keys = IntArray(keyspath)
+        self.values = BytesArray(valspath)
 
     def __len__(self) -> int:
-        return len(self._keys)
+        return len(self.keys)
 
-    def __getitem__(self, key: int) -> bytes:
-        pos = binsearch(0, len(self._keys)-1, key, lambda k: self._keys[k])
-        return self._values[pos]
 
-    def slice(self, start_key: int, end_key: int) -> list[bytes]:
-        start, end = binsearch_range(0, len(self._keys)-1, start_key, end_key, lambda k: self._keys[k])
-        return self._values.slice(start, end+1)
+    def __getitem__(self, key: int, /) -> bytes:
+        pos = binsearch(0, len(self.keys)-1, key, lambda k: self.keys[k])
+        return self.values[pos]
 
-    def get_key_position(self, key: int) -> int:
-        return binsearch(0, len(self._keys), key, lambda k: self._keys[k])
-
-    def __setitem__(self, key: int, value: bytes) -> None:
-        raise TypeError("'IntBytesMap' does not support item assignment")
+    def irange(self, start_key: int, end_key: int) -> Iterable[bytes]:
+        start, end = binsearch_range(0, len(self.keys)-1, start_key, end_key, lambda k: self.keys[k])
+        return self.values.irange(start, end)
 
     def close(self) -> None:
-        self._keys.close()
-        self._values.close()
+        self.keys.close()
+        self.values.close()
 
     def sanity_check(self) -> None:
-        self._keys.sanity_check(sorted=True)
-        self._values.sanity_check(accept_newlines=True)
-        assert len(self._keys) == len(self._values), "Different lengths for keys and values"
+        self.keys.sanity_check(sorted=True)
+        self.values.sanity_check()
+        assert len(self.keys) == len(self.values), "Different lengths for keys and values"
 
     def get_sample_item(self, i: int) -> tuple[int, bytes]:
-        return (self._keys[i], self._values[i])
+        key = self.keys[i]
+        return (key, self[key])
 
     @staticmethod
     def build(path: Path, keys: Iterable[int], values: Iterable[bytes], **xargs: Any) -> None:
@@ -490,8 +533,38 @@ class IntBytesMap(Closing):
         BytesArray.build(valspath, values)
 
     @staticmethod
+    def from_iterable(path: Path, kvpairs: Iterable[tuple[int, bytes]]) -> None:
+        with IntBytesMapBuilder(path) as builder:
+            for key, value in kvpairs:
+                builder.append(key, value)
+
+    @staticmethod
     def getpaths(path: Path) -> tuple[Path, Path]:
         return (add_suffix(path, '.keys'), add_suffix(path, '.values'))
+
+
+class IntBytesMapBuilder(Closing):
+    keys_path: Path
+    vals_builder: BytesArrayBuilder
+    keys: list[int]
+    key: int
+
+    def __init__(self, path: Path):
+        self.keys_path, vals_path = IntBytesMap.getpaths(path)
+        self.keys = []
+        self.vals_builder = BytesArrayBuilder(vals_path)
+        self.key = 0
+
+    def append(self, key: int, value: bytes) -> None:
+        assert self.key <= key, f"{self.__class__.__name__}: keys must be positive and in sorted order"
+        self.key = key
+        self.keys.append(key)
+        self.vals_builder.append(value)
+
+    def close(self) -> None:
+        self.vals_builder.close()
+        max_value = self.keys[-1] if self.keys else 0
+        IntArray.from_sequence(self.keys_path, self.keys, max_value=max_value)
 
 
 ################################################################################

@@ -280,7 +280,7 @@ def main_search(args: Namespace) -> dict[str, Any]:
                         match_start = match_pos - corpus.sentence_pointers.array[sentence]
                         tokens = [
                             {
-                                feat.decode(): symbol_array.symbols.to_name(symbol_array[p]).decode()
+                                feat.decode(): symbol_array.symbols.to_bytes(symbol_array[p]).decode()
                                 for feat in features_to_show
                                 for symbol_array in [corpus.tokens[feat]]
                             }

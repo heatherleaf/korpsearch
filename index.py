@@ -66,22 +66,26 @@ class Index(Closing):
             N = len(self.smallsets) - 1
             search_key = self.get_search_key()
             for sym in symbols:
-                (start_key, end_key) = (sym, sym) if isinstance(sym, Symbol) else sym
+                (start_key, end_key) = (sym, sym) if isinstance(sym, int) else sym  # int == Symbol
+
                 try:
                     start, end = binsearch_range(0, N, start_key, end_key, search_key)
-                    result |= BitMap(self.smallsets.slice(start, end+1))
+                    result |= BitMap(self.smallsets.irange(start, end))
                     smallsets_ctr += end+1 - start
                 except KeyError:
                     pass
         if self.bigsets:
             for sym in symbols:
                 try:
-                    if isinstance(sym, Symbol):
+                    if isinstance(sym, int):  # int == Symbol
                         result |= BitMap.deserialize(self.bigsets[sym])
                         bigsets_ctr += 1
                     else:
-                        bmaps = self.bigsets.slice(sym.start, sym.end)
-                        result |= BitMap.union(*(BitMap.deserialize(bm) for bm in bmaps))
+                        bmaps = [
+                            BitMap.deserialize(bm)
+                            for bm in self.bigsets.irange(sym.start, sym.end)
+                        ]
+                        result |= BitMap.union(*bmaps)
                         bigsets_ctr += len(bmaps)
                 except KeyError:
                     pass

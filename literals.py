@@ -30,7 +30,7 @@ class KnownLiteral:
         prefix = f"{self.feature.decode()}:{self.offset}{'#' if self.negative else '='}"
         def lookup(sym: Symbol) -> str:
             return self.corpus.lookup_symbol(self.feature, sym).decode()
-        if isinstance(self.value, Symbol):
+        if isinstance(self.value, int):  # int == Symbol
             return prefix + lookup(self.value)
         elif isinstance(self.value, SymbolRange):
             return prefix + "-".join(map(lookup, self.value))
@@ -46,7 +46,7 @@ class KnownLiteral:
     # unoptimized version for use with Query.check_position
     def check_position(self, corpus: Corpus, pos: int) -> bool:
         value = corpus.tokens[self.feature][pos + self.offset]
-        if isinstance(self.value, Symbol):
+        if isinstance(self.value, int):  # int == Symbol
             return self.negative != (self.value == value)
         elif isinstance(self.value, SymbolRange):
             return self.negative != (self.value[0] <= value <= self.value[1])
