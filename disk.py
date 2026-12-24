@@ -150,7 +150,6 @@ class IntArrayBuilder(Closing):
 
 ################################################################################
 ## On-disk arrays of bytestrings
-## Note: if you want to use .finditer(), the strings *must not* contain newlines \n
 
 class BytesArray(Closing):
     starts: IntArray

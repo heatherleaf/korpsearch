@@ -68,12 +68,6 @@ class Corpus(Closing):
         except ValueError:
             return SymbolList()
 
-    def find_symbols_by_prefix(self, feature: Feature, prefix: FValue) -> SymbolList:
-        return self.symbols(feature).find_prefix(prefix)
-
-    def find_symbols_by_regex(self, feature: Feature, regex: str) -> SymbolList:
-        return self.symbols(feature).find_regex(regex.encode())
-
     def lookup_symbol(self, feature: Feature, sym: Symbol) -> FValue:
         return FValue(self.tokens[feature].symbols.to_bytes(sym))
 

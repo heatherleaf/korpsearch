@@ -6,11 +6,10 @@ from typing import Literal
 from contextlib import suppress
 from collections.abc import Iterable, Sequence
 
-from disk import SymbolList
 from literals import KnownLiteral, DisjunctiveGroup, TemplateLiteral, Template, Instance
 from corpus import Corpus
 from index import Index
-from util import Feature, FValue, SENTENCE, START, reverse_feature
+from util import Feature, SENTENCE, START, reverse_feature
 
 
 ################################################################################
@@ -127,12 +126,14 @@ class Query:
         )
 
     @staticmethod
-    def _classify_value(value: str) -> Literal['normal', 'prefix', 'suffix', 'regex']:
-        if value.isalnum():
-            return 'normal'
-        elif value.endswith('.*') and value[:-2].isalnum():
+    def _classify_symbol_query(value: str) -> Literal['exact', 'prefix', 'suffix', 'regex']:
+        def isexact(value: str) -> bool:
+            return value.isalnum()  # TODO: include more
+        if isexact(value):
+            return 'exact'
+        elif value.endswith('.*') and isexact(value[:-2]):
             return 'prefix'
-        elif value.startswith('.*') and value[2:].isalnum():
+        elif value.startswith('.*') and isexact(value[2:]):
             return 'suffix'
         else:
             return 'regex'
@@ -146,37 +147,27 @@ class Query:
         for offset, token in enumerate(tokens):
             query_list: list[list[KnownLiteral]] = [[]]
             for match in Query.token_regex.finditer(token):
-                separator, featstr, negated, valstr = match.groups()
+                separator, featstr, negated, value = match.groups()
                 if separator == '|' and query_list[-1]:
                     query_list.append([])
                 feature = Feature(featstr.lower().encode())
                 negative = (negated == '!')
-                value_type = Query._classify_value(valstr)
-                if value_type == 'suffix':
+                query_type = Query._classify_symbol_query(value)
+                if query_type == 'suffix':
+                    # If there is a reversed index, reverse the feature and run prefix search,
+                    # otherwise run regex search.
                     try:
-                        # Check that there is a reversed index, otherwise backoff to 'regex'
                         Index.get(corpus, Template([TemplateLiteral(0, reverse_feature(feature))]))
                     except FileNotFoundError:
-                        value_type = 'regex'
-                match value_type:
-                    case 'normal':
-                        value = FValue(valstr.encode())
-                        symbol = corpus.find_symbol(feature, value)
-                        query_list[-1].append(KnownLiteral(negative, offset, feature, symbol, corpus))
-                    case 'prefix':
-                        valstr = valstr.split('.*')[0]
-                        value = FValue(valstr.encode())
-                        symbol_range = corpus.find_symbols_by_prefix(feature, value)
-                        query_list[-1].append(KnownLiteral(negative, offset, feature, symbol_range, corpus))
-                    case 'suffix':
-                        valstr = valstr.split('.*')[-1][::-1]
-                        value = FValue(valstr.encode())
+                        query_type = 'regex'
+                    else:
+                        value = value[::-1]
                         feature = reverse_feature(feature)
-                        symbol_range = corpus.find_symbols_by_prefix(feature, value)
-                        query_list[-1].append(KnownLiteral(negative, offset, feature, symbol_range, corpus))
-                    case _:
-                        regex_matches = corpus.find_symbols_by_regex(feature, valstr)
-                        query_list[-1].append(KnownLiteral(negative, offset, feature, regex_matches, corpus))
+                        query_type = 'prefix'
+                if query_type == 'prefix':
+                    value = value[:-2]
+                symbols = corpus.symbols(feature).find(query_type, value.encode())
+                query_list[-1].append(KnownLiteral(negative, offset, feature, symbols, corpus))
             if len(query_list) > 1:
                 query.extend(DisjunctiveGroup.create(literals) for literals in itertools.product(*query_list))
             elif query_list:
@@ -184,7 +175,7 @@ class Query:
         if not no_sentence_breaks:
             svalue = corpus.find_symbol(SENTENCE, START)
             for offset in range(1, len(tokens)):
-                query.append(KnownLiteral(True, offset, SENTENCE, SymbolList(svalue), corpus))
+                query.append(KnownLiteral(True, offset, SENTENCE, svalue, corpus))
         if not query:
             raise ValueError(f"Found no matching query literals")
         assert not all(lit.negative for lit in query), "Cannot handle queries with only negative literals"
