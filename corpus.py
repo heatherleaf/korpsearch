@@ -154,11 +154,11 @@ class Corpus(Closing):
         logging.debug(f"Building corpus index from file: {corpusfile!s}")
 
         with corpus_reader(corpusfile, "Collecting strings", args) as corpus:
-            with open(basedir / Corpus.features_file, 'w') as OUT:
-                print(json.dumps([feat.decode() for feat in corpus.header()]), file=OUT)
-
             features = corpus.header()
-            stringsets: list[set[FValue]] = [set() for _feature in corpus.header()]
+            with open(basedir / Corpus.features_file, 'w') as OUT:
+                print(json.dumps([feat.decode() for feat in features]), file=OUT)
+
+            stringsets: list[set[FValue]] = [set() for _feature in features]
             n_sentences = n_tokens = 0
             for sentence in corpus.sentences():
                 n_sentences += 1
