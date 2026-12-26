@@ -424,27 +424,33 @@ class SymbolArrayBuilder(Closing):
 ## Show the contents of a collection from the command line
 
 from argparse import Namespace, ArgumentParser
+from typing import Any
 
 _CLASSES = "IntArray BytesArray SymbolCollection SymbolArray".split()
 
 def print_sample(args: Namespace) -> None:
     classname, path = args.collection
     collection = globals()[classname](Path(path))
-    keyfn = valfn = None
+    keyfn: Callable[[Any], str] | None = None
+    valfn: Callable[[Any], str] | None = None
     if args.key:
         classname, path = args.key
         keyclass = globals()[classname](Path(path))
-        keyfn = lambda k: keyclass[k]  # type: ignore
+        keyfn = lambda k: keyclass[k]
     if args.val:
         classname, path = args.val
         valclass = globals()[args.val[0]](Path(args.val[1]))
-        valfn = lambda v: valclass[v]  # type: ignore
+        valfn = lambda v: valclass[v]
     elif args.roaring:
         from pyroaring import BitMap
-        valfn = lambda v: "".join(str(BitMap.deserialize(v)).split())  # type: ignore
+        def f(v: bytes):
+            bs = set(BitMap.deserialize(v))
+            return f"{bs} @{len(bs)}"
+        valfn = f
 
     def tostr(val: object) -> str:
         s = val.decode(errors='ignore') if isinstance(val, bytes) else str(val)
+        s = "".join(c for c in s if ord(c) >= 32)
         if len(s) >= args.width:
             s = s[:args.width//2] + "..." + s[-args.width//2:]
         return s
