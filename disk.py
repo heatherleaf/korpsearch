@@ -9,7 +9,8 @@ from itertools import pairwise
 from typing import Literal, BinaryIO, NamedTuple, Self
 from collections.abc import Callable, Iterator, Iterable, Sequence
 
-from util import Closing, add_suffix, get_integer_size, get_typecode, TYPE_CODES, binsearch, binsearch_range, regex_prefix, TypeFormat
+from util import Closing, get_integer_size, get_typecode, TYPE_CODES, TypeFormat
+from util import add_suffix, binsearch, binsearch_range, regex_prefix
 
 
 ################################################################################
@@ -180,10 +181,9 @@ class BytesArray(Closing):
     def lookup(self, value: bytes) -> int:
         return binsearch(0, len(self.starts)-1, value, lambda i: self[i])
 
-    def lookup_prefix(self, prefix: bytes) -> slice:
+    def lookup_prefix(self, prefix: bytes) -> tuple[int, int]:
         n = len(prefix)
-        start, end = binsearch_range(0, len(self)-1, prefix, prefix, lambda i: self[i][:n])
-        return slice(start, end+1)
+        return binsearch_range(0, len(self)-1, prefix, prefix, lambda i: self[i][:n])
 
     def close(self) -> None:
         self.starts.close()
@@ -314,9 +314,7 @@ class SymbolCollection(Closing):
 
     def find_prefix(self, prefix: bytes) -> SymbolList:
         try:
-            n = len(prefix)
-            ba = self.symbol_array
-            start, end = binsearch_range(0, len(self)-1, prefix, prefix, lambda i: ba[i][:n])
+            start, end = self.symbol_array.lookup_prefix(prefix)
             return SymbolList(SymbolRange(start, end))
         except (KeyError, IndexError, ValueError):
             return SymbolList()
