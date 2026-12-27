@@ -9,7 +9,7 @@ from itertools import pairwise
 from typing import Literal, BinaryIO, NamedTuple, Self
 from collections.abc import Callable, Iterator, Iterable, Sequence
 
-from util import Closing, add_suffix, get_integer_size, get_typecode, TYPE_CODES, binsearch, binsearch_range, TypeFormat
+from util import Closing, add_suffix, get_integer_size, get_typecode, TYPE_CODES, binsearch, binsearch_range, regex_prefix, TypeFormat
 
 
 ################################################################################
@@ -322,17 +322,22 @@ class SymbolCollection(Closing):
             return SymbolList()
 
     def find_regex(self, regex: bytes, flags: int = 0) -> SymbolList:
-        regex = b'^(?:' + regex + b')$'
-        flags |= re.MULTILINE
-        def yield_symbols() -> Iterator[Symbol | SymbolRange]:
-            positions = self.symbol_array.starts.array
-            pos = 0
-            for match in re.finditer(regex, self.symbol_array.rawdata.source, flags=flags):
-                start, end = match.span()
-                if start < end:
-                    newpos = binsearch(pos, len(positions), start, lambda i: positions[i])
-                    yield newpos
-                # pos = start
+        def yield_symbols() -> Iterator[Symbol]:
+            starts = self.symbol_array.starts.array
+            rawdata = self.symbol_array.rawdata.source
+            pattern = re.compile(b'^(?:' + regex + b')$', flags = flags | re.MULTILINE)
+            prefix = regex_prefix(regex)
+            ranges = (
+                self.find_prefix(prefix) if prefix
+                else SymbolList(SymbolRange(0, len(self)-1))
+            )
+            sym = 0
+            for rng in ranges:
+                for match in pattern.finditer(rawdata, starts[rng.start], starts[rng.end+1]):
+                    start, end = match.span()
+                    if start < end:
+                        sym = binsearch(sym, len(starts), start, lambda i: starts[i])
+                        yield sym
         return SymbolList(*yield_symbols())
 
     def find(self, query_type: Literal['exact', 'prefix', 'regex'], query: bytes) -> SymbolList:

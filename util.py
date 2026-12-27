@@ -71,6 +71,18 @@ class Closing(ABC):
 
 
 ###############################################################################
+## Regex utilities
+
+def regex_prefix(regex: bytes) -> bytes:
+    regex = regex.lstrip(b"^")
+    m = re.match(br"[^\\\[\](){}|*+?.^$]+", regex)
+    if not m:
+        return b""
+    assert m.start() == 0 and m.end() > 0
+    return regex[:m.end()]
+
+
+###############################################################################
 ## File/path utilities
 
 def add_suffix(path: Path, suffix: str) -> Path:
