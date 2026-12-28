@@ -4,12 +4,13 @@ from pathlib import Path
 import logging
 from argparse import Namespace
 from itertools import pairwise
+from bisect import bisect_right
 from contextlib import ExitStack
 from collections.abc import Iterable, Sequence
 
 from corpus_reader import corpus_reader
 from disk import IntArray, SymbolArray, IntArrayBuilder, SymbolArrayBuilder, Symbol, SymbolList, SymbolCollection
-from util import Closing, progress_bar, add_suffix, binsearch_last, Feature, FValue, SENTENCE
+from util import Closing, progress_bar, add_suffix, Feature, FValue, SENTENCE
 
 ################################################################################
 ## Corpus
@@ -117,7 +118,7 @@ class Corpus(Closing):
 
     def get_sentence_from_position(self, pos: int) -> int:
         ptrs = self.sentence_pointers.array
-        return binsearch_last(0, len(ptrs)-1, pos, lambda k: ptrs[k], error=False)
+        return bisect_right(ptrs, pos) - 1
 
     def close(self) -> None:
         for sa in self.tokens.values():

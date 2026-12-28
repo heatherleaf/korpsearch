@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from contextlib import suppress
+from bisect import bisect_left, bisect_right
 import json
 import logging
 
@@ -11,7 +11,7 @@ from pyroaring import BitMap
 from disk import IntArray, BytesArray, Symbol, SymbolRange, SymbolList
 from corpus import Corpus
 from literals import Template, Instance
-from util import Closing, add_suffix, progress_bar, binsearch_range
+from util import Closing, add_suffix, progress_bar
 
 
 ################################################################################
@@ -56,16 +56,19 @@ class Index(Closing):
         symbols = self.encode_instance(instance, min_frequency)
         smallsets_ctr = bigsets_ctr = 0
         result = BitMap()
-        N = len(self.smallsets) - 1
         search_key = self.get_search_key()
         for sym in symbols:
             (start_key, end_key) = sym if isinstance(sym, SymbolRange) else (sym, sym)
-            with suppress(KeyError):
-                start, end = binsearch_range(0, N, start_key, end_key, search_key)
+            # Search in small-sets:
+            start = bisect_left(self.smallsets.array, start_key, lo=0, key=search_key)
+            end = bisect_right(self.smallsets.array, end_key, lo=start, key=search_key) - 1
+            if start <= end:
                 result |= BitMap(self.smallsets.irange(start, end))
                 smallsets_ctr += end+1 - start
-            with suppress(KeyError):
-                start, end = binsearch_range(0, len(self.bigkeys)-1, start_key, end_key, lambda k: self.bigkeys[k])
+            # Search in big-sets:
+            start = bisect_left(self.bigkeys, start_key, lo=0)
+            end = bisect_right(self.bigkeys, end_key, lo=start) - 1
+            if start <= end:
                 result |= BitMap.union(*map(BitMap.deserialize, self.bigsets.irange(start, end)))
                 bigsets_ctr += end+1 - start
         if not result and min_frequency > 0:
@@ -139,9 +142,8 @@ class UnaryIndex(Index):
         tmpl = self.template.template[0]
         features = self.corpus.tokens[tmpl.feature]
         offset = tmpl.offset
-        index = self.smallsets.array
         def search_key(k: int) -> int:
-            return features[index[k] + offset]
+            return features[k + offset]
         return search_key
 
 
@@ -165,10 +167,9 @@ class BinaryIndex(Index):
         offset1, offset2 = tmpl1.offset, tmpl2.offset
         features1 = self.corpus.tokens[tmpl1.feature]
         features2 = self.corpus.tokens[tmpl2.feature]
-        index = self.smallsets.array
         def search_key(k: int) -> int:
-            key1 = features1[index[k] + offset1]
-            key2 = features2[index[k] + offset2]
+            key1 = features1[k + offset1]
+            key2 = features2[k + offset2]
             return (key1 << 32) + key2
         return search_key
 

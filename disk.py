@@ -6,11 +6,12 @@ from pathlib import Path
 from mmap import mmap
 from array import array
 from itertools import pairwise
+from bisect import bisect_left, bisect_right
 from typing import Literal, BinaryIO, NamedTuple, Self
 from collections.abc import Callable, Iterator, Iterable, Sequence
 
 from util import Closing, get_integer_size, get_typecode, TYPE_CODES, TypeFormat
-from util import add_suffix, binsearch, binsearch_range, regex_prefix
+from util import add_suffix, regex_prefix
 
 
 ################################################################################
@@ -179,11 +180,18 @@ class BytesArray(Closing):
             yield self.rawdata[start:end]
 
     def lookup(self, value: bytes) -> int:
-        return binsearch(0, len(self.starts)-1, value, lambda i: self[i])
+        pos = bisect_left(self, value)
+        if self[pos] != value:
+            raise KeyError(f"Value {value!r} not found")
+        return pos
 
     def lookup_prefix(self, prefix: bytes) -> tuple[int, int]:
         n = len(prefix)
-        return binsearch_range(0, len(self)-1, prefix, prefix, lambda i: self[i][:n])
+        start = bisect_left(self, prefix, lo=0, key=lambda val: val[:n])
+        end = bisect_right(self, prefix, lo=start, key=lambda val: val[:n]) - 1
+        if start > end:
+            raise KeyError(f"Prefix {prefix!r} not found")
+        return (start, end)
 
     def close(self) -> None:
         self.starts.close()
@@ -334,8 +342,7 @@ class SymbolCollection(Closing):
                 for match in pattern.finditer(rawdata, starts[rng.start], starts[rng.end+1]):
                     start, end = match.span()
                     if start < end:
-                        sym = binsearch(sym, len(starts), start, lambda i: starts[i])
-                        yield sym
+                        yield bisect_left(starts, start, lo=sym)
         return SymbolList(*yield_symbols())
 
     def find(self, query_type: Literal['exact', 'prefix', 'regex'], query: bytes) -> SymbolList:
@@ -446,7 +453,7 @@ def print_sample(args: Namespace) -> None:
         valfn = lambda v: valclass[v]
     elif args.roaring:
         from pyroaring import BitMap
-        def f(v: bytes):
+        def f(v: bytes) -> str:
             bs = set(BitMap.deserialize(v))
             return f"{bs} @{len(bs)}"
         valfn = f

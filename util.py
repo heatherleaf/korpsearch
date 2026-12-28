@@ -8,7 +8,7 @@ import bz2
 import lzma
 from pathlib import Path
 from typing import Any, Self, ClassVar, Protocol, TypeVar, Literal, IO, BinaryIO, NewType, NoReturn, overload
-from collections.abc import Iterable, Iterator, Callable
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from abc import ABC, abstractmethod
 
@@ -145,65 +145,6 @@ def get_integer_size(max_value: int) -> int:
 def get_typecode(itemsize: int) -> TypeFormat:
     """Returns the memoryview typecode for the given bytesize of unsigned integers"""
     return TYPE_CODES[itemsize]
-
-
-###############################################################################
-## Reading (compressed and uncompressed) files
-
-def binsearch_lookup(start: int, end: int, key: CT, lookup: Callable[[int], CT]) -> bool:
-    try:
-        binsearch(start, end, key, lookup)
-        return True
-    except KeyError:
-        return False
-
-
-def binsearch(start: int, end: int, key: CT, lookup: Callable[[int], CT], error: bool = True) -> int:
-    while start <= end:
-        mid = (start + end) // 2
-        mykey = lookup(mid)
-        if mykey == key:
-            return mid
-        elif mykey < key:
-            start = mid + 1
-        else:
-            end = mid - 1
-    if error:
-        raise KeyError(f'Key "{key}" not found')
-    return -1
-
-
-def binsearch_first(start: int, end: int, key: CT, lookup: Callable[[int], CT], error: bool = True) -> int:
-    while start <= end:
-        mid = (start + end) // 2
-        if lookup(mid) < key:
-            start = mid + 1
-        else:
-            end = mid - 1
-    if error and lookup(start) != key:
-        raise KeyError(f'Key "{key}" not found')
-    return start
-
-
-def binsearch_last(start: int, end: int, key: CT, lookup: Callable[[int], CT], error: bool = True) -> int:
-    while start <= end:
-        mid = (start + end) // 2
-        if key < lookup(mid):
-            end = mid - 1
-        else:
-            start = mid + 1
-    if error and lookup(end) != key:
-        raise KeyError(f'Key "{key}" not found')
-    return end
-
-
-def binsearch_range(start: int, end: int, start_key: CT, end_key: CT, lookup: Callable[[int], CT], error: bool = True) -> tuple[int, int]:
-    start = binsearch_first(start, end, start_key, lookup, error=False)
-    end = binsearch_last(start, end, end_key, lookup, error=False)
-    if error and end < start:
-        raise KeyError(f'No keys found between "{start_key}"..."{end_key}"')
-    return start, end
-
 
 
 ###############################################################################
